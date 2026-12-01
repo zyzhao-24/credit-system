@@ -30,7 +30,7 @@ from backend.services.otp_service import (
     begin_pending_otp,
     decode_pending_otp,
     revoke_trusted_devices,
-    set_totp_secret,
+    activate_pending_otp,
 )
 from backend.utils.crypto import encrypt_secret
 from backend.utils.otp import provisioning_uri, qr_png_data_uri, verify_totp
@@ -231,19 +231,10 @@ def _console_content() -> str:
     </div>
     """
 
-    config, saved_password = emailer.get_email_config()
+    config = db.session.get(EmailConfig, 1)
     service_email = _esc(config.service_email) if config else ""
     suffix = _esc(config.student_email_suffix) if config else ""
-    password_block = (
-        f"""
-        <div class="field">
-          <label>当前已保存的密码/授权码（明文，仅此页面可见）</label>
-          <input type="text" value="{_esc(saved_password)}" readonly>
-        </div>
-        """
-        if saved_password
-        else '<p class="hint">尚未保存密码/授权码。</p>'
-    )
+    password_block = '<p class="hint">已保存授权凭据，留空可保留。</p>' if config and config.service_email_password_encrypted else '<p class="hint">尚未保存密码/授权码。</p>'
     email_card = f"""
     <div class="card">
       <h2>邮件服务配置</h2>
@@ -400,7 +391,8 @@ def confirm_reset_otp():
             400,
         )
 
-    set_totp_secret(admin, claims["candidate_secret"])
+    if not activate_pending_otp(admin, claims):
+        return _render(_result("绑定请求已失效", "请重新生成二维码。", False), 400)
     db.session.commit()
     return _render(
         _result("OTP 已生效", "<p>新的动态验证码已绑定成功，旧验证器立即失效。下次登录请使用新验证码。</p>")

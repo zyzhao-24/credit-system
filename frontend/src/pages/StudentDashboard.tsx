@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { ClipboardList, FileDown, FileText } from "lucide-react";
-import { errorMessage } from "@/api/client";
+import { clearStoredAuth, errorMessage } from "@/api/client";
 import {
   beginStudentOtpReset,
   changeStudentPassword,
@@ -377,7 +377,9 @@ function ChangeOtpCard() {
             try {
               const result = await confirmOtpBind(challenge.ticket, code);
               if (result.success) {
-                toast.success("动态验证码已更新，下次登录请使用新验证码");
+                toast.success("动态验证码已更新，请重新登录");
+                clearStoredAuth();
+                window.location.replace("/login");
                 return true;
               }
               toast.error(result.message || "验证失败");

@@ -83,7 +83,8 @@ if __name__ == '__main__':
     threading.Thread(
         target=serve,
         kwargs=dict(app=app, host='127.0.0.1', port=APP_PORT,
-                    threads=64, channel_timeout=300, _quiet=True),
+                    threads=64, channel_timeout=300, trusted_proxy='127.0.0.1',
+                    trusted_proxy_headers={'x-forwarded-for'}, _quiet=True),
         daemon=True,
     ).start()
     threading.Thread(

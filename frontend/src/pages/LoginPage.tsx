@@ -296,9 +296,7 @@ function RegisterDialog({
     if (!name.trim()) return toast.error("请输入姓名");
     if (!student_id.trim()) return toast.error("请输入学号");
     if (!/^\d+$/.test(student_id.trim())) return toast.error("学号只能包含数字");
-    if (!phone.trim()) return toast.error("请输入手机号码");
-    if (!PHONE_PATTERN.test(phone.trim())) return toast.error("请输入正确的11位手机号码");
-    if (!wechat.trim()) return toast.error("请输入微信号");
+    if (phone.trim() && !PHONE_PATTERN.test(phone.trim())) return toast.error("请输入正确的11位手机号码");
     if (!password) return toast.error("请设置密码");
     if (password.length < 6) return toast.error("密码至少需要6位字符");
     if (password !== confirm) return toast.error("两次输入的密码不一致");
@@ -336,7 +334,7 @@ function RegisterDialog({
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent title="初级团校报名注册" className="max-w-[500px]">
-        <p className="text-[13px] text-[#666] -mt-2 mb-4">请填写以下信息完成注册</p>
+        <p className="text-[13px] text-[#666] -mt-2 mb-4">填写学号、姓名和密码，并验证学号邮箱即可注册。手机号和微信号可在活动报名前补填。</p>
         <Field label="您的姓名" required>
           <Input value={form.name} onChange={(e) => set("name")(e.target.value)} placeholder="请输入真实姓名" />
         </Field>
@@ -349,7 +347,7 @@ function RegisterDialog({
             inputMode="numeric"
           />
         </Field>
-        <Field label="您的手机号码" required>
+        <Field label="您的手机号码">
           <Input
             type="tel"
             value={form.phone}
@@ -358,7 +356,7 @@ function RegisterDialog({
             inputMode="numeric"
           />
         </Field>
-        <Field label="您的微信号" required>
+        <Field label="您的微信号">
           <Input value={form.wechat} onChange={(e) => set("wechat")(e.target.value)} placeholder="请输入微信号" />
         </Field>
         <Field label="请设置初始密码" required>

@@ -80,6 +80,7 @@ export interface StudentActivities {
 
 /** 学生报名信息（原注册问卷，已并入学生档案）。 */
 export interface StudentProfile {
+  registration_complete: boolean;
   student_id: string;
   name: string;
   phone: string;
@@ -180,6 +181,7 @@ export interface AvailableQuestionnaire {
 }
 
 export interface MyRegistration {
+  registration_open: boolean;
   response_id: string;
   questionnaire_id: string;
   student_id: string;
@@ -326,6 +328,7 @@ export interface AllStudentCredits {
 }
 
 export interface AdminQuestionnaireTemplate {
+  registration_state: "open" | "closed" | "ended" | "scheduled";
   questionnaire_id: string;
   /** activity_template=活动报名问卷；standalone=独立问卷（不绑定活动，activity_id 为空） */
   questionnaire_type: "activity_template" | "standalone";

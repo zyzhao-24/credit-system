@@ -1,6 +1,8 @@
 """Questionnaire ranking, waitlist, and export tests."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+
+from backend.services.questionnaires import questionnaire_now
 
 
 
@@ -15,8 +17,8 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
     records = client.get(
         f"/api/admin/activities/{activities[0]['activity_id']}/records", headers={"Authorization": system}
     ).get_json()["records"]
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
     created = client.post(
         "/api/admin/questionnaire/create_template",
         json={
@@ -103,8 +105,8 @@ def test_standalone_questionnaire_and_snapshot(app, database, seed_legacy_payloa
     client = app.test_client()
     system = login("system", "adminpass", "admin")
     student1 = login("1001", "pass123", "student")
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
 
     def create(title, questions):
         return client.post(
@@ -223,8 +225,8 @@ def test_activity_template_duplicate_still_blocked(app, database, seed_legacy_pa
     records = client.get(
         f"/api/admin/activities/{activities[0]['activity_id']}/records", headers={"Authorization": system}
     ).get_json()["records"]
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
     payload = {
         "activity_id": activities[0]["activity_id"],
         "record_id": records[0]["record_id"],
@@ -251,8 +253,8 @@ def test_versioning_allow_other_and_format_validation(app, database, seed_legacy
     client = app.test_client()
     system = login("system", "adminpass", "admin")
     student1 = login("1001", "pass123", "student")
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
 
     def create(questions):
         return client.post(
@@ -360,7 +362,7 @@ def test_versioning_allow_other_and_format_validation(app, database, seed_legacy
         json={
             "title": "格式校验问卷（第二版）",
             "start_time": start,
-            "end_time": (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),
+            "end_time": (questionnaire_now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),
             "max_participants": 5,
             "custom_questions": current_questions,
         },
@@ -399,8 +401,8 @@ def test_record_binding_and_category_resolution(app, database, seed_legacy_paylo
     client = app.test_client()
     system = login("system", "adminpass", "admin")
     student1 = login("1001", "pass123", "student")
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
 
     activity_id = client.get("/api/admin/activities", headers={"Authorization": system}).get_json()["activities"][0]["activity_id"]
     records = client.get(
@@ -505,8 +507,8 @@ def test_body_document_normalization(app, database, seed_legacy_payload, minimal
     client = app.test_client()
     system = login("system", "adminpass", "admin")
     student1 = login("1001", "pass123", "student")
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
 
     questions = [
         {"question_id": "q-name", "question_type": "text", "question_text": "姓名", "required": True},
@@ -625,8 +627,8 @@ def test_questionnaire_permissions(app, database, seed_legacy_payload, minimal_p
     outsider = login("admin2", "adminpass", "admin")   # 非编辑者
     student1 = login("1001", "pass123", "student")
 
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
 
     def create(as_admin, activity_id, record_id="", title="报名问卷"):
         return client.post(
@@ -800,8 +802,8 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
     student3 = login("1003", "pass789", "student")
     student4 = login("1004", "pass000", "student")
 
-    start = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    end = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    start = (questionnaire_now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (questionnaire_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
     created = client.post(
         "/api/admin/questionnaire/create_template",
         json={

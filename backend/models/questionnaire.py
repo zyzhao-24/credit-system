@@ -5,6 +5,7 @@
 """
 
 from backend.extensions import db
+from backend.models.private_fields import EnrollmentField
 
 
 class ActivityQuestionnaire(db.Model):
@@ -44,7 +45,7 @@ class ActivityQuestionnaire(db.Model):
     # 现场签到：管理员开启后每位报名者分配独立的一次性签到码（见响应表），关闭后清空
     checkin_open = db.Column(db.Boolean, nullable=False, default=False)
     # 已废弃：早期版本的全问卷共享签到码，现为每人一码，此列仅留作历史兼容
-    checkin_code = db.Column(db.String(16), nullable=False, default="")
+    checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
     created_time = db.Column(db.DateTime, nullable=True)
     status = db.Column(db.String(20), nullable=False, default="active")
 
@@ -71,10 +72,10 @@ class QuestionnaireResponse(db.Model):
     # Deliberately no FK: responses are submission snapshots and can outlive a student row.
     student_id = db.Column(db.String(32), nullable=False, index=True)
     student_name = db.Column(db.String(100), nullable=False)
-    phone = db.Column(db.String(20), nullable=False, default="")
-    wechat = db.Column(db.String(100), nullable=False, default="")
+    phone = db.Column(EnrollmentField(), nullable=False, default="")
+    wechat = db.Column(EnrollmentField(), nullable=False, default="")
     intended_category = db.Column(db.String(100), nullable=False, default="")
-    custom_answers = db.Column(db.JSON, nullable=False, default=dict)
+    custom_answers = db.Column(EnrollmentField(structured=True), nullable=False, default=dict)
     # 提交时的问卷快照（标题/类别题开关/自定义题目），问卷模板后续修改不影响历史提交
     template_snapshot = db.Column(db.JSON, nullable=True)
     # 提交时模板的版本号（旧数据为 NULL）
@@ -87,6 +88,6 @@ class QuestionnaireResponse(db.Model):
     checkin_confirmed = db.Column(db.Boolean, nullable=False, default=False)
     absent = db.Column(db.Boolean, nullable=False, default=False)
     # 每人独立的一次性签到码：开启签到时分配，签到成功或关闭签到后清空
-    checkin_code = db.Column(db.String(16), nullable=False, default="")
+    checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
 
     questionnaire = db.relationship("ActivityQuestionnaire")

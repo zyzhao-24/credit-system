@@ -334,6 +334,10 @@ def test_student_self_otp_reset_requires_code(app, database, seed_legacy_payload
     assert ok.get_json()["success"] is True
     database.session.refresh(student)
     assert get_totp_secret(student) == bundle["otp_secret"] != old_otp
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    assert not client.post("/api/auth/otp/bind/confirm", json={
+        "ticket": bundle["ticket"], "otp_code": pyotp.TOTP(bundle["otp_secret"]).now(),
+    }).get_json()["success"]
 
 
 def test_trusted_device_skips_otp_for_a_week(app, database, seed_legacy_payload, minimal_payload):

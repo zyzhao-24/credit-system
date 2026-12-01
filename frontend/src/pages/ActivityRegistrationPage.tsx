@@ -31,10 +31,12 @@ import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/common";
 import { QuestionDocument } from "@/components/QuestionDocument";
 import { CheckinBadge, RegistrationBadge } from "@/components/StatusBadge";
+import { useWindowRefresh } from "@/lib/useWindowRefresh";
 import { bodyOf, validateAnswers } from "@/lib/questions";
 
 interface FillState {
   questionnaire: AvailableQuestionnaire;
+  profile: StudentProfile;
   /** 编辑已有报名时为原报名记录 */
   existing?: MyRegistration;
 }
@@ -89,10 +91,14 @@ export function ActivityRegistrationPage() {
     [searchParams, setSearchParams],
   );
 
+  const [refreshAt, setRefreshAt] = useState<number | null>(null);
   const loadData = useCallback(() => {
     getAvailableQuestionnaires()
       .then((data) => {
-        if (data.success) setAvailable(data.questionnaires);
+        if (data.success) {
+          setAvailable(data.questionnaires);
+          setRefreshAt(data.refresh_in_ms === null ? null : Date.now() + data.refresh_in_ms);
+        }
         else toast.error(data.message || "加载可报名问卷失败");
       })
       .catch((error) => toast.error(errorMessage(error, "加载失败")));
@@ -107,23 +113,42 @@ export function ActivityRegistrationPage() {
   }, [handleScanParams]);
 
   useEffect(loadData, [loadData]);
+  useWindowRefresh(refreshAt, loadData);
 
-  const openFill = async (questionnaire: AvailableQuestionnaire, existing?: MyRegistration) => {
-    if (!existing) {
-      try {
-        const profile = await getStudentProfile();
-        if (profile.success && (!profile.profile.phone || !profile.profile.wechat)) {
-          toast.warning("请先完善报名信息中的手机号和微信号");
-          navigate("/student/profile");
-          return;
-        }
-      } catch (error) {
-        toast.error(errorMessage(error, "检查报名信息失败"));
+  const openFill = useCallback(async (questionnaire: AvailableQuestionnaire, existing?: MyRegistration) => {
+    try {
+      const result = await getStudentProfile();
+      if (!result.success) throw new Error("加载注册问卷失败");
+      if (!result.profile.registration_complete) {
+        toast.warning("报名前请补全注册问卷的手机号和微信号");
+        navigate("/student/profile?registration=" + encodeURIComponent(questionnaire.questionnaire_id));
         return;
       }
+      setFill({ questionnaire, existing, profile: result.profile });
+    } catch (error) {
+      toast.error(errorMessage(error, "检查报名信息失败"));
     }
-    setFill({ questionnaire, existing });
-  };
+  }, [navigate]);
+
+  const resumeId = searchParams.get("registration");
+  useEffect(() => {
+    if (!resumeId) return;
+    const target = available.find((item) => item.questionnaire_id === resumeId);
+    if (!target) return;
+    const existing = registrations.find((item) => item.questionnaire_id === resumeId && item.status === "active");
+    if (target.is_registered && !existing) return;
+    let current = true;
+    getStudentProfile().then((result) => {
+      if (!current) return;
+      setSearchParams({}, { replace: true });
+      if (result.success && result.profile.registration_complete) {
+        setFill({ questionnaire: target, existing, profile: result.profile });
+      } else {
+        toast.error("注册问卷尚未补全，请重新检查");
+      }
+    }).catch((error) => current && toast.error(errorMessage(error, "检查报名信息失败")));
+    return () => { current = false; };
+  }, [available, registrations, resumeId, setSearchParams]);
 
   const openEdit = (registration: MyRegistration) => {
     const questionnaire = available.find(
@@ -272,7 +297,7 @@ function AvailableCard({
       <div className="mt-4">
         {questionnaire.is_registered ? (
           <Button disabled className="w-full">
-            报名成功
+            {questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
           </Button>
         ) : (
           <Button className="w-full" onClick={onRegister}>
@@ -353,12 +378,12 @@ function RegistrationCard({
         )
       ) : null}
 
-      {active && !registration.is_ended ? (
+      {active && registration.registration_open ? (
         <div className="mt-4 flex gap-3">
           <Button variant="secondary" className="flex-1" onClick={onEdit}>
             修改
           </Button>
-          <Button variant="danger" className="flex-1" onClick={onCancel}>
+          <Button variant="danger" className="flex-1" onClick={onCancel} disabled={registration.checkin_state !== "none"}>
             取消报名
           </Button>
         </div>
@@ -527,25 +552,17 @@ function FillDialog({
   onClose: () => void;
   onSubmitted: () => void;
 }) {
-  const { questionnaire, existing } = state;
+  const { questionnaire, existing, profile } = state;
+  const navigate = useNavigate();
   const { user } = useAuth();
   // 意向类别由绑定记录的类别决定：多类别→文内单选槽位（缺省为"无"）；单一类别→静态值
   const recordCategories = questionnaire.record_categories ?? [];
   const showCategorySlot = recordCategories.length >= 2;
   const [category, setCategory] = useState(existing?.intended_category ?? "");
   const [answers, setAnswers] = useState<CustomAnswers>(existing?.custom_answers ?? {});
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
   // 正在侧栏作答的题目
   const [answerQid, setAnswerQid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    getStudentProfile()
-      .then((data) => {
-        if (data.success) setProfile(data.profile);
-      })
-      .catch(() => undefined);
-  }, []);
 
   const submit = async () => {
     for (const question of questionnaire.custom_questions ?? []) {
@@ -581,6 +598,7 @@ function FillDialog({
         onSubmitted();
       } else {
         toast.error(result.message || (existing ? "修改失败" : "报名失败"));
+        if (result.profile_required) navigate("/student/profile?registration=" + encodeURIComponent(questionnaire.questionnaire_id));
       }
     } catch (error) {
       toast.error(errorMessage(error, existing ? "修改失败" : "报名失败"));

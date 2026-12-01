@@ -61,6 +61,7 @@ def set_totp_secret(account: Student | Admin, secret: str) -> None:
 
 def clear_totp(account: Student | Admin) -> None:
     """Mark OTP as unbound; the next login/reset flow re-provisions it."""
+    account.token_version += 1
     account.totp_secret_encrypted = ""
     revoke_trusted_devices(account)
 
@@ -114,6 +115,7 @@ def begin_pending_otp(
     candidate = generate_totp_secret()
     extra: dict[str, Any] = {
         "purpose": purpose,
+        "tv": account.token_version,
         "enc_secret": encrypt_secret(candidate, key),
     }
     ticket = issue_token(
@@ -143,6 +145,18 @@ def decode_pending_otp(ticket: str) -> tuple[dict[str, Any] | None, str]:
 def confirm_pending_otp(account: Student | Admin, claims: dict[str, Any], code: str) -> bool:
     """Write the candidate secret only when the code proves possession."""
     return verify_totp(claims["candidate_secret"], code)
+
+
+def activate_pending_otp(account: Student | Admin, claims: dict[str, Any]) -> bool:
+    model = type(account)
+    pk = Student.student_id if isinstance(account, Student) else Admin.admin_id
+    updated = model.query.filter(pk == _account_id_of(account), model.token_version == claims.get("tv")).update({
+        model.totp_secret_encrypted: encrypt_secret(claims["candidate_secret"], current_app.config["SECRET_KEY"]),
+        model.token_version: model.token_version + 1,
+    })
+    if updated:
+        revoke_trusted_devices(account)
+    return bool(updated)
 
 
 def pending_otp_bundle(ticket: str, candidate: str, account_id: str) -> dict[str, str]:

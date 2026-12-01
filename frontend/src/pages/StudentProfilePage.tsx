@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { errorMessage } from "@/api/client";
 import { getStudentProfile, updateStudentProfile } from "@/api/service";
@@ -13,6 +14,9 @@ const PHONE_PATTERN = /^1[3-9]\d{9}$/;
 
 /** 学生报名信息：查看和更新手机号、微信号、建议（数据直接存放在学生档案上）。 */
 export function StudentProfilePage() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const registration = params.get("registration");
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [phone, setPhone] = useState("");
   const [wechat, setWechat] = useState("");
@@ -38,6 +42,10 @@ export function StudentProfilePage() {
 
   const save = async () => {
     const trimmedPhone = phone.trim();
+    if (registration && (!trimmedPhone || !wechat.trim())) {
+      toast.error("继续报名前请填写手机号和微信号");
+      return;
+    }
     if (trimmedPhone && !PHONE_PATTERN.test(trimmedPhone)) {
       toast.error("请输入正确的11位手机号码");
       return;
@@ -51,7 +59,8 @@ export function StudentProfilePage() {
       });
       if (result.success) {
         toast.success("保存成功！");
-        load();
+        if (registration) navigate("/student/activities?registration=" + encodeURIComponent(registration), { replace: true });
+        else load();
       } else {
         toast.error(result.message || "保存失败");
       }
@@ -64,7 +73,7 @@ export function StudentProfilePage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <PageHeader title="报名信息" homePath="/student" backTo="/student" />
+      <PageHeader title="注册问卷 · 报名信息" homePath="/student" backTo="/student" />
 
       <Card>
         <CardTitle>基本信息</CardTitle>
@@ -108,7 +117,7 @@ export function StudentProfilePage() {
               </Field>
             ) : null}
             <Button className="w-full" onClick={save} disabled={submitting}>
-              {submitting ? "保存中..." : "保存"}
+              {submitting ? "保存中..." : registration ? "保存并继续报名" : "保存"}
             </Button>
           </>
         ) : (

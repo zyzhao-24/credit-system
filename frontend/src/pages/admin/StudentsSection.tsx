@@ -305,29 +305,36 @@ function BatchStudentDialog({
   onDone: () => void;
 }) {
   const [csvData, setCsvData] = useState("");
+  const [file, setFile] = useState<File>();
+  const [importing, setImporting] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
   const [generated, setGenerated] = useState<GeneratedInitialPassword[]>([]);
 
   const submit = async () => {
     try {
-      const result = await batchImportStudents(csvData);
+      setImporting(true);
+      setErrors([]);
+      const result = await batchImportStudents(csvData, file);
       if (result.success) {
-        toast.success(
-          `导入成功！新增: ${result.added}, 更新: ${result.updated}${
-            result.errors.length > 0 ? `；错误: ${result.errors.join(", ")}` : ""
-          }`,
-        );
+        setErrors(result.errors);
+        toast.info(`新增 ${result.added}，更新 ${result.updated}，跳过 ${result.errors.length} 行`);
         // 未填密码的新学生：随机初始密码仅本次响应可见，弹窗展示以便转交
         if (result.generated_passwords && result.generated_passwords.length > 0) {
           setGenerated(result.generated_passwords);
         }
-        onOpenChange(false);
-        setCsvData("");
+        if (result.errors.length === 0) {
+          onOpenChange(false);
+          setCsvData("");
+          setFile(undefined);
+        }
         onDone();
       } else {
         toast.error(result.message || "导入失败");
       }
     } catch (error) {
       toast.error(errorMessage(error, "导入失败"));
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -348,23 +355,26 @@ function BatchStudentDialog({
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent title="批量导入学生">
-          <p className="text-sm">格式：学号,姓名,密码（每行一个学生，无表头）</p>
-          <p className="text-xs text-[#616161] mt-1 mb-3 leading-relaxed">
-            • 学号只能包含数字（可含前导零）
-            <br />• 密码可省略，省略则自动生成随机初始密码（导入完成后仅显示一次），学生首次登录需改密
-            <br />• 已有学生只有填写第三列密码才会更新密码
-          </p>
+          <p className="text-sm">上传报名问卷的 XLSX（第一张工作表）或 UTF-8 CSV，也可直接粘贴含表头的数据。</p>
+          <p className="text-xs text-[#616161] mt-1 mb-3">按学号匹配；列名支持学号、姓名、密码、手机号、微信号、建议。空白保留原值。新学生需姓名，未指定密码时生成一次性初始密码。学号含前导零请将该列存为文本。无表头粘贴仍按学号、姓名、密码解析。</p>
+          {errors.length > 0 && <ul className="max-h-28 overflow-auto text-sm text-danger">
+            {errors.map((error) => <li key={error}>{error}</li>)}
+          </ul>}
+          <Field label="问卷文件">
+            <Input type="file" accept=".xlsx,.csv,.tsv" onChange={(e) => setFile(e.target.files?.[0])} />
+          </Field>
           <Field label="学生数据">
             <Textarea
               rows={10}
+              disabled={!!file}
               value={csvData}
               onChange={(event) => setCsvData(event.target.value)}
               placeholder={"学号,姓名,密码\n2021001,张三,\n2021002,李四,pass456"}
             />
           </Field>
           <div className="flex gap-3 mt-2">
-            <Button className="flex-1" onClick={submit}>
-              导入
+            <Button className="flex-1" onClick={submit} disabled={importing || (!file && !csvData.trim())}>
+              {importing ? "正在导入…" : "导入"}
             </Button>
             <Button variant="secondary" className="flex-1" onClick={() => onOpenChange(false)}>
               取消

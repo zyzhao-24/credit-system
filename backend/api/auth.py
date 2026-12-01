@@ -29,7 +29,6 @@ from backend.models import Admin, EmailVerification, Student, TrustedDevice
 from backend.services import mail_templates
 from backend.services.emailer import send_email
 from backend.services.otp_service import (
-    bind_new_totp,
     begin_pending_otp,
     check_totp,
     confirm_pending_otp,
@@ -38,10 +37,12 @@ from backend.services.otp_service import (
     pending_otp_bundle,
     revoke_trusted_devices,
     send_totp_binding_email,
-    set_totp_secret,
+    activate_pending_otp,
     student_email_address,
 )
 from backend.services.students import PHONE_PATTERN, create_student
+from backend.utils.crypto import encrypt_secret
+from backend.utils.otp import generate_totp_secret
 from backend.utils.passwords import (
     client_password_digest,
     hash_password_digest,
@@ -137,10 +138,9 @@ def _record_login_failure(ip_key: str, acct_key: str) -> float:
     return float(_limit_config("LOGIN_GLOBAL_FAIL_DELAY_SECONDS", 2)) if crowded else 0.0
 
 
-def _clear_login_failures(ip_key: str, acct_key: str) -> None:
+def _clear_login_failures(acct_key: str) -> None:
     with _login_lock:
         _login_failures.pop(acct_key, None)
-        _login_failures.pop(ip_key, None)
 
 
 def _ticket_issue_limited(account_key: str) -> bool:
@@ -231,6 +231,7 @@ def _issue_otp_ticket(account: Student | Admin, user_type: str) -> str:
         "user_type": user_type,
         "name": "",
         "role": "otp_pending",
+        "tv": account.token_version,
         "department": "",
     }
     return issue_token(ticket_identity, current_app.config["SECRET_KEY"], OTP_TICKET_SECONDS)
@@ -263,34 +264,40 @@ def _trusted_login(account: Student | Admin, user_type: str) -> bool:
     """该账号在当前设备浏览器上是否处于 OTP 信任期内（仅认设备 Cookie）。
 
     不按来源 IP 信任：校园 NAT/VPN 下同出口 IP 的用户会互相"继承"
-    免 OTP 状态，等同绕过动态验证码。顺带惰性清理过期信任记录。
+    免 OTP 状态，等同绕过动态验证码。
     """
-    now = datetime.now()
-    rows = TrustedDevice.query.filter_by(
-        user_type=user_type, account_id=_account_id_of(account)
-    ).all()
-    expired = [row for row in rows if row.expires_at <= now]
-    for row in expired:
-        db.session.delete(row)
-    if expired:
-        db.session.commit()
-    active = [row for row in rows if row.expires_at > now]
-    if not active:
-        return False
     cookie_token = request.cookies.get(TRUSTED_DEVICE_COOKIE, "")
     if not cookie_token:
         return False
-    token_hash = _device_token_hash(cookie_token)
-    return any(row.token_hash == token_hash for row in active)
+    trusted = TrustedDevice.query.filter_by(
+        user_type=user_type, account_id=_account_id_of(account), token_hash=_device_token_hash(cookie_token)
+    ).first()
+    if trusted is None:
+        return False
+    if trusted.expires_at <= datetime.now():
+        db.session.delete(trusted)
+        db.session.commit()
+        return False
+    return True
 
 
-def _remember_trusted_device(account: Student | Admin, user_type: str) -> str:
+def _remember_trusted_device(account: Student | Admin, user_type: str) -> str | None:
     """OTP 验证成功后调用：写入信任记录，返回要发给浏览器的设备令牌。
 
     ip 字段记录真实来源地址（经 XFF 恢复），仅作审计信息，不参与信任匹配。
     """
     token = secrets.token_urlsafe(32)
     now = datetime.now()
+    model = type(account)
+    pk = Student.student_id if isinstance(account, Student) else Admin.admin_id
+    # Serialize issuance with password and OTP changes for this account.
+    matched = model.query.filter(pk == _account_id_of(account), model.token_version == account.token_version).update(
+        {model.token_version: model.token_version}, synchronize_session=False
+    )
+    if not matched:
+        db.session.rollback()
+        return None
+    TrustedDevice.query.filter(TrustedDevice.expires_at <= now).delete(synchronize_session=False)
     db.session.add(
         TrustedDevice(
             user_type=user_type,
@@ -308,13 +315,26 @@ def _remember_trusted_device(account: Student | Admin, user_type: str) -> str:
 def _otp_required_response(account: Student | Admin, user_type: str):
     """Start the OTP step: bind-and-email students who have no secret yet."""
     if not has_totp(account):
+        if account.totp_secret_encrypted:
+            return _json_error("动态验证码密钥无法读取，请联系管理员", 503)
         if isinstance(account, Student):
-            secret, _uri = bind_new_totp(account)
+            ticket = _issue_otp_ticket(account, user_type)
+            secret = generate_totp_secret()
+            encrypted = encrypt_secret(secret, current_app.config["SECRET_KEY"])
+            updated = Student.query.filter_by(
+                student_id=account.student_id, totp_secret_encrypted="", token_version=account.token_version
+            ).update({Student.totp_secret_encrypted: encrypted}, synchronize_session=False)
+            if not updated:
+                db.session.rollback()
+                return _json_error("账号状态已更新，请重新登录", 409)
             db.session.commit()
             success, message = send_totp_binding_email(account, secret)
             if not success:
+                Student.query.filter_by(student_id=account.student_id, totp_secret_encrypted=encrypted).update(
+                    {Student.totp_secret_encrypted: ""}
+                )
+                db.session.commit()
                 return _json_error(f"OTP绑定邮件发送失败：{message}")
-            ticket = _issue_otp_ticket(account, user_type)
             return jsonify(
                 {
                     "success": True,
@@ -329,7 +349,7 @@ def _otp_required_response(account: Student | Admin, user_type: str):
         if account.admin_id == "system":
             return _json_error(
                 "system 账号尚未绑定动态验证码，请在服务器本机访问 "
-                "http://localhost:5000/local/system 完成初始化",
+                "本机维护页 /local/system 完成初始化（生产环境端口 5002）",
                 403,
             )
         return _json_error(
@@ -385,9 +405,13 @@ def oauth2_token():
         if delay:
             time.sleep(delay)
         return jsonify({"detail": "账号或密码错误"}), 401
-    _clear_login_failures(ip_key, acct_key)
+    _clear_login_failures(acct_key)
     # 信任期内验证过 OTP 的设备：直接发令牌，不再索要 OTP
-    if _trusted_login(account, user_type):
+    verified_version = account.token_version
+    trusted = _trusted_login(account, user_type)
+    if account.token_version != verified_version:
+        return _json_error("账号已更新，请重新登录", 401)
+    if trusted:
         identity = _identity_for(account, user_type)
         return jsonify({"success": True, **_token_payload(identity)})
     # otp_ticket 签发限速（成功也计数）：防止"取票→试 5 次→再取票"循环爆破
@@ -428,7 +452,9 @@ def oauth2_token_verify():
     if ticket_dead:
         return _json_error("验证码错误次数过多，请重新登录", 401)
 
-    if account is None or not check_totp(account, code):
+    if account is None or account.token_version != claims.get("tv"):
+        return _json_error("账号已更新，请重新登录", 401)
+    if not check_totp(account, code):
         with _otp_lock:
             _bounded_set(
                 _otp_ticket_failures,
@@ -450,6 +476,8 @@ def oauth2_token_verify():
     try:
         identity = _identity_for(account, user_type)
         device_token = _remember_trusted_device(account, user_type)
+        if not device_token:
+            return _json_error("账号状态已更新，请重新登录", 401)
     except Exception:
         db.session.rollback()
         raise
@@ -480,8 +508,12 @@ def _legacy_login(user_type: str):
         if delay:
             time.sleep(delay)
         return _json_error("学号或密码错误" if user_type == "student" else "账号或密码错误")
-    _clear_login_failures(ip_key, acct_key)
-    if _trusted_login(account, user_type):
+    _clear_login_failures(acct_key)
+    verified_version = account.token_version
+    trusted = _trusted_login(account, user_type)
+    if account.token_version != verified_version:
+        return _json_error("账号已更新，请重新登录", 401)
+    if trusted:
         identity = _identity_for(account, user_type)
         return jsonify({"success": True, **_token_payload(identity)})
     if _ticket_issue_limited(f"{user_type}:{username}"):
@@ -627,11 +659,18 @@ def _check_registration_code(student_id: str, code: str) -> str | None:
         return "验证码已过期，请重新获取"
     if verification.attempts >= _VERIFY_CODE_MAX_ATTEMPTS:
         return "验证码尝试次数过多，请重新获取"
+    valid = EmailVerification.query.filter(
+        EmailVerification.student_id == student_id,
+        EmailVerification.code_hash == verification.code_hash,
+        EmailVerification.attempts < _VERIFY_CODE_MAX_ATTEMPTS,
+        EmailVerification.expires_at >= datetime.now(),
+    )
     if not verify_password_digest(verification.code_hash, code.strip()):
-        verification.attempts += 1
+        valid.update({EmailVerification.attempts: EmailVerification.attempts + 1}, synchronize_session=False)
         db.session.commit()
         return "验证码错误"
-    db.session.delete(verification)
+    if valid.delete(synchronize_session=False) != 1:
+        return "验证码已失效，请重新获取"
     return None
 
 
@@ -647,13 +686,13 @@ def student_register():
     suggestion = data.get("suggestion", "").strip()
     email_code = data.get("email_code", "").strip()
 
-    if not all([name, student_id, phone, wechat, password or password_digest]):
+    if not all([name, student_id, password or password_digest]):
         return _json_error("请填写所有必填项")
     if not student_id.isdigit():
         return _json_error("学号只能包含数字")
     if db.session.get(Student, student_id):
         return _json_error("该学号已注册，请直接登录")
-    if not PHONE_PATTERN.fullmatch(phone):
+    if phone and not PHONE_PATTERN.fullmatch(phone):
         return _json_error("请输入正确的手机号码")
     if password and len(password) < 6:
         return _json_error("密码至少需要6位字符")
@@ -709,7 +748,7 @@ def confirm_otp_bind():
         return _json_error(error, 401)
 
     user_type = claims.get("user_type", "")
-    if user_type not in {"student", "admin"}:
+    if user_type != "student" or claims.get("purpose") not in {"student_reset", "register_bind"}:
         return _json_error("无效的绑定请求", 401)
     account = _load_account(user_type, claims.get("sub", ""))
     if account is None:
@@ -719,7 +758,8 @@ def confirm_otp_bind():
         return _json_error("验证码错误，请确认已用验证器扫描最新二维码后重试")
 
     try:
-        set_totp_secret(account, claims["candidate_secret"])
+        if not activate_pending_otp(account, claims):
+            return _json_error("绑定请求已失效，请重新操作", 401)
         db.session.commit()
     except Exception:
         db.session.rollback()

@@ -1,6 +1,13 @@
 """Core account and system-setting models."""
 
+import secrets
+
 from backend.extensions import db
+from backend.models.private_fields import EnrollmentField
+
+
+def _initial_token_version():
+    return secrets.randbits(62)
 
 
 class Student(db.Model):
@@ -11,12 +18,12 @@ class Student(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     password_reset_required = db.Column(db.Boolean, nullable=False, default=False)
     # 令牌版本：改密/重置/登出时 +1，使此前签发的 JWT 全部失效
-    token_version = db.Column(db.Integer, nullable=False, default=0)
+    token_version = db.Column(db.BigInteger, nullable=False, default=_initial_token_version)
     totp_secret_encrypted = db.Column(db.Text, nullable=False, default="")
     # 报名信息是学生档案的一部分，不再是独立问卷
-    phone = db.Column(db.String(20), nullable=False, default="")
-    wechat = db.Column(db.String(100), nullable=False, default="")
-    suggestion = db.Column(db.Text, nullable=False, default="")
+    phone = db.Column(EnrollmentField(), nullable=False, default="")
+    wechat = db.Column(EnrollmentField(), nullable=False, default="")
+    suggestion = db.Column(EnrollmentField(), nullable=False, default="")
     info_updated_at = db.Column(db.DateTime, nullable=True)
 
     __table_args__ = (
@@ -32,7 +39,7 @@ class Admin(db.Model):
     role = db.Column(db.String(20), nullable=False, default="admin")
     department = db.Column(db.String(100), nullable=False, default="")
     password_reset_required = db.Column(db.Boolean, nullable=False, default=False)
-    token_version = db.Column(db.Integer, nullable=False, default=0)
+    token_version = db.Column(db.BigInteger, nullable=False, default=_initial_token_version)
     totp_secret_encrypted = db.Column(db.Text, nullable=False, default="")
 
     __table_args__ = (
@@ -89,10 +96,10 @@ class EmailVerification(db.Model):
 
 
 class TrustedDevice(db.Model):
-    """OTP 信任记录：账号在某 IP / 某设备浏览器成功验证 OTP 后，一周内免 OTP。
+    """OTP 信任记录：同账号通过随机设备 Cookie 在信任期内免 OTP。
 
     每次 OTP 验证成功写入一行：token_hash 是发给浏览器的设备 Cookie 的哈希，
-    ip 是当时的来源 IP；登录第一步满足任一匹配（同设备或同 IP）且未过期即跳过 OTP。
+    ip 仅用于审计。
     """
 
     __tablename__ = "trusted_devices"

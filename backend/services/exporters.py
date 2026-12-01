@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -48,7 +49,7 @@ def xlsx_file_response(
 ):
     workbook = openpyxl.Workbook()
     worksheet = workbook.active
-    worksheet.title = sheet_title
+    worksheet.title = re.sub(r"[\\/*?:\[\]]", "_", sheet_title)[:31] or "数据"
     # None 写空串；数字保持数字类型（导出列可排序），字符串原样写入
     worksheet.append(["" if value is None else value for value in header])
     for cell in worksheet[1]:

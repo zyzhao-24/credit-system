@@ -81,6 +81,7 @@ class ProductionConfig(Config):
     ]
 
     def __init__(self) -> None:
-        if not os.getenv("SECRET_KEY"):
-            raise RuntimeError("生产环境必须设置 SECRET_KEY 环境变量")
-        self.SECRET_KEY = os.environ["SECRET_KEY"]
+        key = os.getenv("SECRET_KEY", "")
+        if len(key.strip().encode()) < 32 or key.strip() == "请替换为至少32字节的随机字符串":
+            raise RuntimeError("生产环境必须设置至少32字节的随机 SECRET_KEY")
+        self.SECRET_KEY = key

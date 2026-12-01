@@ -187,6 +187,7 @@ export async function getActivityCategories(
 export async function getAvailableQuestionnaires(): Promise<{
   success: boolean;
   questionnaires: AvailableQuestionnaire[];
+  refresh_in_ms: number | null;
   message?: string;
 }> {
   const { data } = await api.get("/api/student/questionnaires/available");
@@ -269,10 +270,11 @@ export async function deleteStudent(studentId: string): Promise<BasicResponse> {
   return data;
 }
 
-export async function batchImportStudents(csvData: string): Promise<BatchImportResult> {
-  const { data } = await api.post<BatchImportResult>("/api/admin/students/batch", {
-    csv_data: csvData,
-  });
+export async function batchImportStudents(csvData: string, file?: File): Promise<BatchImportResult> {
+  const body = file ? new FormData() : { csv_data: csvData };
+  if (body instanceof FormData && file) body.append("file", file);
+  const { data } = await api.post<BatchImportResult>("/api/admin/students/batch", body,
+    { timeout: 180_000 });
   return data;
 }
 
@@ -601,6 +603,7 @@ export async function getAllStudentsCredits(): Promise<{
 export async function getAllQuestionnaires(): Promise<{
   success: boolean;
   questionnaires: AdminQuestionnaire[];
+  refresh_in_ms: number | null;
   total: number;
 }> {
   const { data } = await api.get("/api/admin/questionnaires/all");

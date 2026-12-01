@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import csv
 import secrets
 from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
+from sqlalchemy.exc import IntegrityError
 
 from backend.auth.decorators import require_admin, require_system_admin
 from backend.extensions import db
 from backend.models import Student
+from backend.services.enrollment_import import read_enrollment_rows
 from backend.services.exporters import xlsx_file_response
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.otp_service import clear_totp, has_totp, revoke_trusted_devices
@@ -27,7 +30,11 @@ def _error(message: str, status: int = 200, **extra):
 
 def _apply_password(student: Student, password: str | None = None, password_hash: str | None = None) -> None:
     digest = password_hash or client_password_digest(password or "")
-    student.password_hash = hash_password_digest(digest)
+    _replace_password_hash(student, hash_password_digest(digest))
+
+
+def _replace_password_hash(student: Student, stored_hash: str) -> None:
+    student.password_hash = stored_hash
     student.password_reset_required = False
     # 管理员重置密码后：该学生旧令牌与"免 OTP"信任记录全部失效
     student.token_version = (student.token_version or 0) + 1
@@ -113,8 +120,13 @@ def manage_students():
         if student is None:
             return _error("学生不存在")
         if "name" in data:
-            student.name = data["name"]
+            name = str(data["name"] or "").strip()
+            if not name:
+                return _error("姓名不能为空")
+            student.name = name
         if "password_hash" in data or "password" in data:
+            if not data.get("password") and not data.get("password_hash"):
+                return _error("密码不能为空")
             _apply_password(student, data.get("password"), data.get("password_hash"))
         db.session.commit()
         return jsonify({"success": True})
@@ -133,6 +145,8 @@ def manage_students():
 @admin_students_bp.post("/api/admin/students/batch")
 @require_system_admin
 def batch_students():
+    if request.content_length and request.content_length > 5 * 1024 * 1024:
+        return _error("文件过大，请拆分为 5 MB 以内的文件", 413)
     data = request.get_json(silent=True) or {}
     csv_data = data.get("csv_data", "")
     added = 0
@@ -142,46 +156,75 @@ def batch_students():
     generated_passwords: list[dict[str, str]] = []
 
     try:
-        for line_number, raw_line in enumerate(csv_data.strip().splitlines(), 1):
-            line = raw_line.strip()
-            if not line:
+        planned = []
+        seen = set()
+        for line_number, fields, error in read_enrollment_rows(csv_data, request.files.get("file")):
+            student_id = fields.get("student_id", "")
+            if not error and (not student_id.isascii() or not student_id.isdigit() or len(student_id) > 32):
+                error = "请提供有效学号（保留前导零）"
+            if not error and fields.get("phone") and not PHONE_PATTERN.fullmatch(fields["phone"]):
+                error = "手机号格式不正确"
+            if not error and student_id in seen:
+                error = "本批次学号重复，请将同一学生的信息放在一行"
+            if error:
+                errors.append(f"第{line_number}行：{error}")
                 continue
-            parts = line.split(",")
-            if len(parts) < 2:
-                errors.append(f"第{line_number}行格式错误: {line}")
-                continue
-            student_id = parts[0].strip()
-            name = parts[1].strip()
-            explicit_password = parts[2].strip() if len(parts) > 2 else ""
+            seen.add(student_id)
+            planned.append((line_number, fields))
 
-            if not student_id.isdigit():
-                errors.append(f"第{line_number}行学号必须是数字: {student_id}")
-                continue
-            if not name:
-                errors.append(f"第{line_number}行姓名为空")
-                continue
+        # PBKDF2 for a whole class can take seconds. Finish hashing before
+        # obtaining SQLite's single writer lock.
+        known = {row.student_id for row in db.session.query(Student.student_id)}
+        prepared = []
+        for line_number, fields in planned:
+            student_id = fields["student_id"]
+            password = fields.get("password", "")
+            initial = ""
+            if student_id not in known:
+                if not fields.get("name"):
+                    errors.append(f"第{line_number}行：新学生需要姓名")
+                    continue
+                known.add(student_id)
+                if not password:
+                    initial = secrets.token_urlsafe(9)
+            stored_hash = hash_password_digest(client_password_digest(password or initial)) if password or initial else ""
+            prepared.append((line_number, fields, initial, stored_hash))
 
+        for line_number, fields, initial, stored_hash in prepared:
+            student_id = fields["student_id"]
+            name = fields.get("name", "")
             student = db.session.get(Student, student_id)
-            if student:
-                student.name = name
-                if explicit_password:
-                    _apply_password(student, explicit_password)
-                updated += 1
-            elif explicit_password:
-                create_student(student_id, name, explicit_password)
+            if student is None:
+                if not name or not stored_hash:
+                    errors.append(f"第{line_number}行：新学生需要姓名")
+                    continue
+                student = Student(student_id=student_id, name=name, password_hash=stored_hash,
+                                  password_reset_required=bool(initial))
+                db.session.add(student)
+                db.session.flush()
+                if initial:
+                    generated_passwords.append({"student_id": student_id, "name": name, "password": initial})
                 added += 1
             else:
-                random_password = secrets.token_urlsafe(9)
-                new_student = create_student(student_id, name, random_password)
-                new_student.password_reset_required = True
-                generated_passwords.append(
-                    {"student_id": student_id, "name": name, "password": random_password}
-                )
-                added += 1
+                if name:
+                    student.name = name
+                if fields.get("password"):
+                    _replace_password_hash(student, stored_hash)
+                updated += 1
+            for field in ("phone", "wechat", "suggestion"):
+                if field in fields:
+                    setattr(student, field, fields[field])
+                    student.info_updated_at = datetime.now()
         db.session.commit()
-    except Exception as exc:
+    except (csv.Error, UnicodeError):
         db.session.rollback()
-        return _error(f"解析失败: {exc}")
+        return _error("请检查文件编码（UTF-8）和 CSV 引号；本批次未保存")
+    except ValueError as exc:
+        db.session.rollback()
+        return _error(str(exc))
+    except IntegrityError:
+        db.session.rollback()
+        return _error("学生资料已被其他操作修改，请刷新后重新导入", 409)
 
     return jsonify(
         {

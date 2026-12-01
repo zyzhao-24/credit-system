@@ -37,6 +37,7 @@ import { Markdown, MarkdownInline } from "@/components/Markdown";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState, Field } from "@/components/common";
 import { CheckinBadge, RegistrationBadge } from "@/components/StatusBadge";
+import { useWindowRefresh } from "@/lib/useWindowRefresh";
 import { composeLetter } from "@/lib/letter";
 
 const PHONE_PATTERN = /^1[3-9]\d{9}$/;
@@ -47,6 +48,7 @@ export function QuestionnaireAdminPage() {
   const [templates, setTemplates] = useState<AdminQuestionnaireTemplate[]>([]);
   const [actSearch, setActSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [refreshAt, setRefreshAt] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   const load = useCallback(() => {
@@ -54,6 +56,7 @@ export function QuestionnaireAdminPage() {
       .then((data) => {
         if (data.success) {
           setTemplates(data.questionnaires);
+          setRefreshAt(data.refresh_in_ms === null ? null : Date.now() + data.refresh_in_ms);
         } else {
           toast.error("加载失败");
         }
@@ -62,6 +65,7 @@ export function QuestionnaireAdminPage() {
   }, []);
 
   useEffect(load, [load, reloadKey]);
+  useWindowRefresh(refreshAt, load);
 
   const actQuery = actSearch.trim().toLowerCase();
   const filteredTemplates = actQuery
@@ -126,8 +130,9 @@ export function QuestionnaireAdminPage() {
 }
 
 function templateBadge(template: AdminQuestionnaireTemplate) {
-  if (template.is_ended) return <Badge variant="ended">已截止</Badge>;
-  if (template.status === "active") return <Badge variant="qualified">进行中</Badge>;
+  if (template.registration_state === "scheduled") return <Badge variant="waitlist">未开始</Badge>;
+  if (template.registration_state === "ended") return <Badge variant="ended">已截止</Badge>;
+  if (template.registration_state === "open") return <Badge variant="qualified">进行中</Badge>;
   return <Badge variant="unqualified">已关闭</Badge>;
 }
 
@@ -216,7 +221,7 @@ function TemplateDetailView({
       .catch((error) => toast.error(errorMessage(error, "加载填写记录失败")));
   }, [template.questionnaire_id]);
 
-  useEffect(loadResponses, [loadResponses]);
+  useEffect(loadResponses, [loadResponses, template.registration_state, template.checkin_open]);
 
   const toggleCheckin = async () => {
     setCheckinBusy(true);

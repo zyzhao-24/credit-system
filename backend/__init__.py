@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from datetime import datetime
 
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 from backend.config import Config, ProductionConfig
 from backend.extensions import db, migrate
@@ -34,9 +34,8 @@ def _ensure_schema(app: Flask) -> None:
 
     The project manages schema via create_all rather than Alembic revision
     files, so new columns on existing tables are added here with plain
-    ALTER TABLE guarded by PRAGMA table_info. Tables that were folded into
-    other models (registration questionnaires are now student columns) are
-    dropped here; their old data is discarded by design.
+    ALTER TABLE guarded by PRAGMA table_info. Preserve legacy enrollment rows
+    while filling previously unmaintained student profiles.
     """
     with app.app_context():
         db.create_all()
@@ -103,8 +102,6 @@ def _ensure_schema(app: Flask) -> None:
                         connection.exec_driver_sql(
                             f"ALTER TABLE {table} ADD COLUMN {column_def}"
                         )
-            # 注册问卷已并入 students 表，旧表连同数据一并删除
-            connection.exec_driver_sql("DROP TABLE IF EXISTS registration_questionnaires")
             # 学分类别已从活动级下沉到记录级：把旧 activity_categories 的归属
             # 复制到该活动下的每条记录（保持原有顺序），然后删除旧表
             tables = {
@@ -113,6 +110,26 @@ def _ensure_schema(app: Flask) -> None:
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
+            if "registration_questionnaires" in tables:
+                from backend.models import Student
+
+                legacy = connection.exec_driver_sql("""
+                    SELECT q.student_id, q.phone, q.wechat, q.suggestion, q.submit_time
+                    FROM registration_questionnaires q JOIN students s USING (student_id)
+                    WHERE s.info_updated_at IS NULL
+                """)
+                for student_id, phone, wechat, suggestion, submitted in legacy:
+                    updated_at = datetime.fromisoformat(submitted)
+                    for key, value in (("phone", phone), ("wechat", wechat), ("suggestion", suggestion)):
+                        if value:
+                            column = Student.__table__.c[key]
+                            # Only fill empty fields; staff may have entered newer data.
+                            connection.execute(Student.__table__.update().where(
+                                Student.student_id == student_id, column == ""
+                            ).values({key: value}))
+                    connection.execute(Student.__table__.update().where(
+                        Student.student_id == student_id
+                    ).values(info_updated_at=updated_at))
             if "activity_categories" in tables:
                 connection.exec_driver_sql(
                     """
@@ -186,6 +203,8 @@ def _install_security_headers(app: Flask, csp: str) -> None:
     def security_headers(response):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
+        if request.path.startswith(("/api/", "/local/")):
+            response.headers["Cache-Control"] = "no-store"
         response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
         response.headers.setdefault("Content-Security-Policy", csp)
@@ -226,6 +245,8 @@ def create_app(
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
 
     db.init_app(app)
+    from backend.services.enrollment_privacy import encrypt_enrollment
+    app.cli.add_command(encrypt_enrollment)
     migrate.init_app(app, db)
 
     # Import models before migrations or create_all.
@@ -265,12 +286,6 @@ def create_app(
         app.register_blueprint(local_admin_bp)
     app.register_blueprint(questionnaires_bp)
     app.register_blueprint(student_bp)
-
-    # 主应用只被 tls_proxy（回环）访问：tls_proxy 会把 X-Forwarded-For 覆盖为
-    # 真实客户端地址（伪造值在代理层剥除），ProxyFix 据此恢复 remote_addr，
-    # 登录限速与审计日志才能按真实客户端分桶。维护台（5002）不经过代理，
-    # 绝不能套用 ProxyFix（否则本机任何人都能伪造来源绕过本机校验）。
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
     _install_security_headers(app, _SPA_CSP)
     _ensure_schema(app)

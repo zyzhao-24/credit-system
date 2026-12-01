@@ -367,14 +367,14 @@ export function QuestionnaireDesignerPage() {
               placeholder="例如：初级团校报名问卷"
             />
           </Field>
-          <Field label="开始时间" required>
+          <Field label="开始时间（北京时间）" required>
             <Input
               type="datetime-local"
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
             />
           </Field>
-          <Field label="结束时间" required>
+          <Field label="结束时间（北京时间）" required>
             <Input
               type="datetime-local"
               value={endTime}

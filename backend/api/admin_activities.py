@@ -21,7 +21,7 @@ from backend.models import (
 )
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.permissions import check_activity_edit_permission
-from backend.services.ranking import response_payload
+from backend.services.ranking import active_rank_map, response_payload
 
 
 admin_activities_bp = Blueprint("admin_activities", __name__)
@@ -63,6 +63,8 @@ def _activity_payload(activity: Activity, identity: dict[str, Any]) -> dict[str,
             )
             .filter(
                 ActivityQuestionnaire.activity_id == activity.activity_id,
+                ActivityQuestionnaire.status == "active",
+                QuestionnaireResponse.absent.is_(False),
                 QuestionnaireResponse.status == "active",
             )
             .count()
@@ -352,7 +354,8 @@ def checked_in_missing(record_id: str):
         .first()
     )
     students = []
-    if template is not None:
+    if template is not None and (not template.record_id or template.record_id == record_id):
+        ranks = active_rank_map(template.questionnaire_id)
         entered = {entry.student_id for entry in record.entries}
         responses = (
             QuestionnaireResponse.query.filter_by(
@@ -368,7 +371,7 @@ def checked_in_missing(record_id: str):
                 or response.student_id in entered
             ):
                 continue
-            payload = response_payload(response, template)
+            payload = response_payload(response, template, ranks=ranks)
             if payload["checkin_state"] != "valid":
                 continue
             students.append(

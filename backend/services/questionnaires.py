@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.extensions import db  # noqa: F401  (re-exported for legacy callers)
@@ -149,9 +150,32 @@ def validate_template_window(start_value: str, end_value: str) -> tuple[datetime
     return start, end, None
 
 
-def template_is_open(template: ActivityQuestionnaire, now: datetime | None = None) -> bool:
-    now = now or datetime.now()
-    return template.status == "active" and template.start_time <= now <= template.end_time
+def questionnaire_now() -> datetime:
+    """Existing datetime-local schedules are campus wall times (UTC+8)."""
+    return datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+
+
+def next_window_change(templates, now):
+    """Delay until the next boundary, including the inclusive closing instant."""
+    changes = (boundary for item in templates if item.status == "active"
+               for boundary in (item.start_time, item.end_time + timedelta(milliseconds=1))
+               if boundary > now)
+    upcoming = min(changes, default=None)
+    return max(1, int((upcoming - now).total_seconds() * 1000) + 1) if upcoming else None
+
+
+def registration_state(template: ActivityQuestionnaire, now: datetime | None = None) -> str:
+    now = now or questionnaire_now()
+    if template.status != "active":
+        return "closed"
+    if now < template.start_time:
+        return "scheduled"
+    if now > template.end_time:
+        return "ended"
+    return "open"
+
+
+WINDOW_ERRORS = {"closed": "问卷已关闭", "scheduled": "问卷尚未开始", "ended": "问卷已截止"}
 
 
 # ========== 正文文档（文字与题目槽位混排） ==========
@@ -310,6 +334,8 @@ def _choice_value_ok(question: dict[str, Any], value: Any) -> bool:
 
 def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -> str | None:
     """按题目定义校验学生提交的答案，返回错误消息或 None。"""
+    if not isinstance(answers, dict) or any(not isinstance(item, dict) for item in answers.values()):
+        return "问卷答案格式不正确"
     for question in questions:
         question_type = question.get("question_type")
         if question_type == "description":
@@ -338,6 +364,8 @@ def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -
                 number = float(value)
             except (TypeError, ValueError):
                 return f"「{label}」需要填写数字"
+            if not math.isfinite(number):
+                return f"「{label}」需要填写有限数字"
             min_value = question.get("min_value")
             max_value = question.get("max_value")
             if min_value is not None and number < min_value:
@@ -378,6 +406,14 @@ def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -
 # ========== 现场签到 ==========
 
 
+def _unused_code(used: set[str]) -> str:
+    while True:
+        code = f"{secrets.randbelow(900000) + 100000}"
+        if code not in used:
+            used.add(code)
+            return code
+
+
 def generate_checkin_code(questionnaire_id: str) -> str:
     """生成该问卷内唯一的 6 位一次性签到码（每位报名者独立）。"""
     existing = {
@@ -387,10 +423,7 @@ def generate_checkin_code(questionnaire_id: str) -> str:
         .all()
         if code
     }
-    while True:
-        code = f"{secrets.randbelow(900000) + 100000}"
-        if code not in existing:
-            return code
+    return _unused_code(existing)
 
 
 def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
@@ -398,20 +431,19 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
 
     候补默认不分配签到码，需要时由管理员逐人手动生成。
     """
-    from backend.services.ranking import response_status
+    from backend.services.ranking import active_rank_map
 
     assigned = 0
-    responses = QuestionnaireResponse.query.filter_by(
-        questionnaire_id=template.questionnaire_id, status="active"
-    ).all()
+    ranks = active_rank_map(template.questionnaire_id)
+    responses = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id).all()
+    used = {response.checkin_code for response in responses if response.checkin_code}
     for response in responses:
-        if response.checked_in_at or response.checkin_code:
+        rank = ranks.get(response.response_id)
+        if not rank or response.checked_in_at or response.checkin_code:
             continue
-        if response_status(response, template)["is_waitlist"]:
+        if template.max_participants > 0 and rank > template.max_participants:
             continue
-        response.checkin_code = generate_checkin_code(template.questionnaire_id)
-        # 立即落库（事务内 flush），保证下一位的查重能看到刚分配的码
-        db.session.flush()
+        response.checkin_code = _unused_code(used)
         assigned += 1
     return assigned
 

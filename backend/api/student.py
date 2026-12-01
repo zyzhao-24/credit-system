@@ -12,7 +12,7 @@ from backend.models import Activity, Category, Student
 from backend.services.credits import calculate_student_credits
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.otp_service import begin_pending_otp, pending_otp_bundle, revoke_trusted_devices
-from backend.services.students import PHONE_PATTERN
+from backend.services.students import registration_profile_complete, PHONE_PATTERN
 from backend.utils.passwords import client_password_digest, hash_password_digest, verify_password_digest
 
 
@@ -131,6 +131,7 @@ def _profile_payload(student: Student) -> dict:
         "name": student.name,
         "phone": student.phone,
         "wechat": student.wechat,
+        "registration_complete": registration_profile_complete(student),
         "suggestion": student.suggestion,
         "updated_at": student.info_updated_at.strftime(DATETIME_FORMAT)
         if student.info_updated_at

@@ -29,8 +29,11 @@ from backend.services.questionnaires import (
     record_categories,
     template_body,
     validate_template_window,
+    registration_state,
+    questionnaire_now,
+    next_window_change,
 )
-from backend.services.ranking import format_datetime, response_payload, response_status
+from backend.services.ranking import active_rank_map, format_datetime, response_payload
 from backend.services.students import PHONE_PATTERN
 
 
@@ -58,11 +61,12 @@ def _activity_name(activity_id: str) -> str:
     return activity.name if activity else "未知活动"
 
 
-def _template_payload(item: ActivityQuestionnaire) -> dict:
+def _template_payload(item: ActivityQuestionnaire, now=None) -> dict:
     response_count = QuestionnaireResponse.query.filter_by(
         questionnaire_id=item.questionnaire_id,
-        status="active",
+        status="active", absent=False,
     ).count()
+    state = registration_state(item, now)
     record = bound_record(item)
     categories = list(record.categories) if record else []
     return {
@@ -80,7 +84,8 @@ def _template_payload(item: ActivityQuestionnaire) -> dict:
         "response_count": response_count,
         "status": item.status,
         "created_time": format_datetime(item.created_time),
-        "is_ended": datetime.now() > item.end_time,
+        "is_ended": state in {"ended", "closed"},
+        "registration_state": state,
         "has_category_question": len(categories) >= 2,
         "custom_questions": item.custom_questions or [],
         "body": template_body(item),
@@ -135,12 +140,13 @@ def all_questionnaires():
             for item in items
             if not item.is_standalone and check_activity_edit_permission(identity, item.activity_id)
         ]
+    now = questionnaire_now()
     questionnaires = sorted(
-        (_template_payload(item) for item in items),
+        (_template_payload(item, now) for item in items),
         key=lambda item: item.get("created_time", ""),
         reverse=True,
     )
-    return jsonify({"success": True, "questionnaires": questionnaires, "total": len(questionnaires)})
+    return jsonify({"success": True, "questionnaires": questionnaires, "total": len(questionnaires), "refresh_in_ms": next_window_change(items, now)})
 
 
 @admin_questionnaires_bp.put("/api/admin/questionnaire/update")
@@ -157,7 +163,14 @@ def update_questionnaire():
         if status not in {"active", "closed"}:
             return _error("问卷状态不正确")
         template.status = status
-        db.session.commit()
+        try:
+            db.session.flush()
+            if template.activity_id:
+                _sync_activity_questionnaire_fields(template.activity_id)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return _error("该活动已存在启用的问卷")
         return jsonify({"success": True, "message": "更新成功"})
     return _error("问卷不存在")
 
@@ -197,6 +210,8 @@ def create_template():
         return _error("请输入问卷标题")
     try:
         max_participants = int(data.get("max_participants", 0))
+        if max_participants < 0:
+            return _error("最大人数不能为负数")
     except (TypeError, ValueError):
         return _error("最大人数必须是数字")
     start, end, error = validate_template_window(
@@ -235,10 +250,10 @@ def create_template():
         status="active",
     )
     db.session.add(template)
-    db.session.flush()
-    if not standalone:
-        _sync_activity_questionnaire_fields(activity_id)
     try:
+        db.session.flush()
+        if not standalone:
+            _sync_activity_questionnaire_fields(activity_id)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -260,6 +275,8 @@ def update_template(questionnaire_id: str):
         return _error("请输入问卷标题")
     try:
         max_participants = int(data.get("max_participants", 0))
+        if max_participants < 0:
+            return _error("最大人数不能为负数")
     except (TypeError, ValueError):
         return _error("最大人数必须是数字")
     start, end, error = validate_template_window(
@@ -328,8 +345,9 @@ def questionnaire_responses(questionnaire_id: str):
     if _forbidden(template):
         return _error("无权限查看该问卷", 403)
     responses = []
+    ranks = active_rank_map(questionnaire_id)
     for response in QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id).all():
-        payload = response_payload(response, template)
+        payload = response_payload(response, template, ranks=ranks)
         # 每人独立的一次性签到码，仅管理端可见（学生端不下发，防止远程代签）
         payload["checkin_code"] = getattr(response, "checkin_code", "") or ""
         responses.append(payload)
@@ -378,15 +396,15 @@ def export_responses(questionnaire_id: str):
         return str(answer)
 
     rows = []
+    ranks = active_rank_map(questionnaire_id)
     for response in responses:
-        payload = response_payload(response, template)
-        status = response_status(response, template)
+        payload = response_payload(response, template, ranks=ranks)
         if response.status == "cancelled":
             status_text = "已取消"
-        elif status["is_ended"]:
-            status_text = "成功" if status["is_selected"] else "失败"
+        elif payload["is_ended"]:
+            status_text = "成功" if payload["is_selected"] else "失败"
         else:
-            status_text = "候补" if status["is_waitlist"] else "成功"
+            status_text = "候补" if payload["is_waitlist"] else "成功"
         checkin_text = {
             "absent": "缺席",
             "valid": "已签到",

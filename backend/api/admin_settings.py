@@ -17,7 +17,7 @@ from backend.services.otp_service import (
     has_totp,
     pending_otp_bundle,
     revoke_trusted_devices,
-    set_totp_secret,
+    activate_pending_otp,
 )
 from backend.utils.otp import qr_png_data_uri
 from backend.utils.passwords import (
@@ -244,6 +244,7 @@ def manage_admins():
         return _error("不能删除系统管理员")
     ActivityAllowedEditor.query.filter_by(admin_id=admin_id).delete()
     Activity.query.filter_by(created_by=admin_id).update({"created_by": None})
+    revoke_trusted_devices(admin)
     db.session.delete(admin)
     db.session.commit()
     return jsonify({"success": True})
@@ -311,6 +312,7 @@ def confirm_reset_admin_otp():
     admin = db.session.get(Admin, claims.get("sub", ""))
     if admin is None:
         return _error("管理员不存在")
-    set_totp_secret(admin, claims["candidate_secret"])
+    if not activate_pending_otp(admin, claims):
+        return _error("重置请求已失效，请重新操作", 401)
     db.session.commit()
     return jsonify({"success": True, "message": "动态验证码已生效"})

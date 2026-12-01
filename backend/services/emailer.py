@@ -142,7 +142,6 @@ def send_test_email(to_email: str, debug: bool = False) -> tuple[bool, str, list
         debug_info.extend(
             [
                 f"服务邮箱: {config.service_email}",
-                f"密码长度: {len(password)} 字符",
                 f"邮箱类型: {profile['type']}",
                 f"SMTP服务器: {profile['server']}",
                 f"端口: {profile['port']}",
