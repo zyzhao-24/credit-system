@@ -138,11 +138,10 @@ def test_console_email_config_only_available_here(app, database):
     assert config.service_email == "service@example.com"
     assert config.student_email_suffix == "@stu.example.com"
 
-    # 维护页面仅显示保存状态
+    # 页面上能看到明文密码（仅此页面）
     page = client.get("/local/system").get_data(as_text=True)
     assert "service@example.com" in page
-    assert "smtp-secret" not in page
-    assert "已保存授权凭据" in page
+    assert "smtp-secret" in page
 
     # 测试邮件走打桩通道，不真实发送
     token = _form_token(client)
@@ -166,5 +165,4 @@ def test_console_email_config_only_available_here(app, database):
         },
     )
     page = client.get("/local/system").get_data(as_text=True)
-    assert "smtp-secret" not in page
-    assert "已保存授权凭据" in page
+    assert "smtp-secret" in page

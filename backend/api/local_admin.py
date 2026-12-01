@@ -231,10 +231,19 @@ def _console_content() -> str:
     </div>
     """
 
-    config = db.session.get(EmailConfig, 1)
+    config, saved_password = emailer.get_email_config()
     service_email = _esc(config.service_email) if config else ""
     suffix = _esc(config.student_email_suffix) if config else ""
-    password_block = '<p class="hint">已保存授权凭据，留空可保留。</p>' if config and config.service_email_password_encrypted else '<p class="hint">尚未保存密码/授权码。</p>'
+    password_block = (
+        f"""
+        <div class="field">
+          <label>当前已保存的密码/授权码（明文，仅此页面可见）</label>
+          <input type="text" value="{_esc(saved_password)}" readonly>
+        </div>
+        """
+        if saved_password
+        else '<p class="hint">尚未保存密码/授权码。</p>'
+    )
     email_card = f"""
     <div class="card">
       <h2>邮件服务配置</h2>
