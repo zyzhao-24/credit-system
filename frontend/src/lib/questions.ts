@@ -1,4 +1,4 @@
-import type { BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
+import type { ActivitySlot, RegistrationSlot, BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
 
 /** 正文可嵌入的信息槽位（与后端 BODY_FIELDS 一致） */
 export const FIELD_NAMES: Record<BodyField, string> = {
@@ -9,6 +9,7 @@ export const FIELD_NAMES: Record<BodyField, string> = {
   activity_name: "活动名称",
   record_name: "记录名称",
   category: "意向类别",
+  session: "活动场次",
 };
 
 /**
@@ -34,7 +35,7 @@ export const BUILDER_TYPES: CustomQuestion["question_type"][] = [
   "multiple_choice",
   "text",
   "number",
-  "datetime", "ranking", "sessions", "yes_no",
+  "datetime", "ranking", "yes_no",
   "rating",
 ];
 
@@ -230,4 +231,18 @@ export function validateQuestions(questions: CustomQuestion[]): string | null {
     }
   }
   return null;
+}
+
+export function slotLabel(slot: ActivitySlot) {
+  return [slot.name || "未命名场次", slot.time?.replace("T", " ")].filter(Boolean).join(" · ");
+}
+
+export function chosenCategories(slots: RegistrationSlot[], choices: string[], fallback: string[]) {
+  if (!slots.length) return fallback;
+  const picked = slots.filter(s => slots.length === 1 || choices.includes(s.id));
+  return [...new Set(picked.flatMap(s => s.categories))];
+}
+
+export function completeOrder(options: string[], saved: string[] = []) {
+  return [...new Set([...saved.filter(v => options.includes(v)), ...options])];
 }

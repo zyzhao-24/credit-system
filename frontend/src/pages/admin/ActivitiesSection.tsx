@@ -1,10 +1,10 @@
+import { BatchTsvDialog } from "@/components/BatchTsvDialog";
+import { ActivitySessionEditor } from "@/components/ActivitySessionEditor";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage } from "@/api/client";
 import {
-  batchAddEntries,
   batchDeleteEntries,
-  batchUpdateEntries,
   createActivity,
   createEntry,
   createRecord,
@@ -34,7 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Input, Textarea } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -196,6 +196,7 @@ function AddActivityDialog({
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
+  const [config, setConfig] = useState<{slots:AdminActivity["sessions"]}>(() => ({slots:[{id:crypto.randomUUID(),name:"", time:"", record_id:"", capacity:0}]}));
   const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
 
   const submit = async () => {
@@ -205,6 +206,7 @@ function AddActivityDialog({
     }
     try {
       const result = await createActivity({
+        sessions: config.slots,
         name: name.trim(),
         department: selectedDepartments.join(", "),
       });
@@ -212,6 +214,7 @@ function AddActivityDialog({
         toast.success("创建成功，请在记录列表中为记录设置学分类别");
         onOpenChange(false);
         setName("");
+        setConfig({slots:[{id:crypto.randomUUID(),name:"", time:"",record_id:"",capacity:0}]});
         setSelectedDepartments([]);
         onDone();
       } else {
@@ -228,6 +231,7 @@ function AddActivityDialog({
         <Field label="活动名称" required>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
+        <ActivitySessionEditor value={config} onChange={setConfig}/>
         <Field label="负责部门（可多选）">
           <CheckboxGroup
             options={departments}
@@ -271,6 +275,7 @@ function ActivityRecordsView({
   const [records, setRecords] = useState<AdminRecord[] | null>(null);
   const [recordSearch, setRecordSearch] = useState("");
   const [addRecordOpen, setAddRecordOpen] = useState(false);
+  const [sessionDraft, setSessionDraft] = useState<{slots:AdminActivity["sessions"]} | null>(null);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [editTarget, setEditTarget] = useState<AdminRecord | null>(null);
@@ -303,6 +308,7 @@ function ActivityRecordsView({
         <div className="ml-auto flex flex-wrap gap-2">
           {activity.can_edit ? (
             <>
+              <Button size="sm" variant="secondary" onClick={() => setSessionDraft({slots:activity.sessions})}>管理场次</Button>
               <Button size="sm" onClick={() => setAddRecordOpen(true)}>
                 添加记录
               </Button>
@@ -343,6 +349,16 @@ function ActivityRecordsView({
 
       <div className="mb-2 flex items-center justify-between gap-2">
         <h4 className="font-medium">记录列表</h4>
+        {sessionDraft && <Dialog open onOpenChange={open => !open && setSessionDraft(null)}><DialogContent title="管理活动场次">
+          <ActivitySessionEditor value={sessionDraft} onChange={setSessionDraft} records={records ?? []}/>
+          <Button onClick={async () => {
+            try {
+              const r = await updateActivity({activity_id:activity.activity_id,sessions:sessionDraft.slots});
+              if (!r.success) return toast.error(r.message || "保存失败");
+              setSessionDraft(null); onChanged(); toast.success("活动场次已更新");
+            } catch (error) { toast.error(errorMessage(error, "保存失败")); }
+          }}>保存场次</Button>
+        </DialogContent></Dialog>}
         <Input
           value={recordSearch}
           onChange={(e) => setRecordSearch(e.target.value)}
@@ -851,7 +867,7 @@ function RecordDetailDialog({
               <Button size="sm" onClick={() => setBatchAddOpen(true)}>
                 批量添加条目
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => setBatchUpdateOpen(true)}>
+              <Button size="sm" variant="secondary" disabled={!selectedIds.length} onClick={() => setBatchUpdateOpen(true)}>
                 批量修改选中
               </Button>
               <Button size="sm" variant="danger" onClick={() => setBatchDeleteConfirm(true)}>
@@ -882,9 +898,6 @@ function RecordDetailDialog({
                   >
                     <span className="font-mono">{student.student_id}</span>
                     <span>{student.student_name}</span>
-                    {student.intended_category ? (
-                      <span className="text-[#777]">意向：{student.intended_category}</span>
-                    ) : null}
                     <span className="text-xs text-[#999]">{student.checked_in_at}</span>
                     <Button
                       size="sm"
@@ -975,7 +988,7 @@ function RecordDetailDialog({
 
       {record ? (
         <>
-          <AddEntryDialog
+          {addEntryOpen && <AddEntryDialog
             key={entryPrefill?.student_id ?? "blank"}
             open={addEntryOpen}
             onOpenChange={(open) => {
@@ -986,34 +999,17 @@ function RecordDetailDialog({
             categories={record.categories}
             prefill={entryPrefill}
             onDone={load}
-          />
-          <BatchAddEntriesDialog
-            open={batchAddOpen}
-            onOpenChange={setBatchAddOpen}
-            recordId={recordId}
-            activityCategories={record.categories}
-            onDone={load}
-          />
-          {batchCheckinOpen ? (
-            <BatchCheckinEntriesDialog
-              recordId={recordId}
-              categories={record.categories}
-              students={checkinMissing}
-              onClose={() => setBatchCheckinOpen(false)}
-              onDone={() => {
-                setBatchCheckinOpen(false);
-                load();
-              }}
-            />
-          ) : null}
-          <BatchUpdateDialog
-            open={batchUpdateOpen}
-            onOpenChange={setBatchUpdateOpen}
-            recordId={recordId}
-            activityCategories={record.categories}
-            selectedIds={selectedIds}
-            onDone={load}
-          />
+          />}
+          {(batchAddOpen || batchCheckinOpen || batchUpdateOpen) && <BatchTsvDialog
+            title={batchUpdateOpen ? "批量修改选中条目" : batchCheckinOpen ? "批量录入已签到学生" : "批量录入学分"}
+            endpoint={`/api/admin/records/${recordId}/batch/${batchUpdateOpen ? "update" : batchCheckinOpen ? "checkin" : "add"}`}
+            selectedIds={batchUpdateOpen ? selectedIds : undefined}
+            onApplied={load} onClose={() => {setBatchAddOpen(false);setBatchCheckinOpen(false);setBatchUpdateOpen(false);}}>
+            <p>目标记录：{record.record_name}。可用类别：{record.categories.join("、") || "无"}。</p>
+            <p>{batchUpdateOpen ? "模板已预填选中条目的原值。只填写新学分或新类别，空白保留原值。" :
+              batchCheckinOpen ? "模板已预填当前已签到且未录分的学生。填写学分的行才会录入，类别留空默认全选。" :
+              "每行填写学号或姓名、学分。姓名相同的学生均会匹配；类别留空默认全选。"} 多个类别请用顿号分隔。</p>
+          </BatchTsvDialog>}
           <EditEntryDialog
             target={editTarget}
             onOpenChange={(open) => !open && setEditTarget(null)}
@@ -1085,12 +1081,7 @@ function AddEntryDialog({
   // 预填值经 key 重挂载注入（父组件以 prefill 学号为 key），此处只作初始值
   const [studentId, setStudentId] = useState(prefill?.student_id ?? "");
   const [credits, setCredits] = useState("");
-  const [selected, setSelected] = useState<string[]>(
-    prefill?.intended_category && categories.includes(prefill.intended_category)
-      ? [prefill.intended_category]
-      : [],
-  );
-
+  const [selected, setSelected] = useState<string[]>(() => [...categories]);
   const submit = async () => {
     try {
       const result = await createEntry({
@@ -1103,6 +1094,7 @@ function AddEntryDialog({
         toast.success("添加成功");
         setStudentId("");
         setCredits("");
+        setSelected([...categories]);
         onDone();
       } else {
         toast.error(result.message || "添加失败");
@@ -1139,347 +1131,6 @@ function AddEntryDialog({
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** 已签到未录入学生的批量录入：默认全选学生与全部类别（意向类别仅供参考），均可修改。 */
-function BatchCheckinEntriesDialog({
-  recordId,
-  categories,
-  students,
-  onClose,
-  onDone,
-}: {
-  recordId: string;
-  categories: string[];
-  students: CheckedInMissingStudent[];
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
-    students.map((student) => student.student_id),
-  );
-  const [credits, setCredits] = useState("0");
-  const [selectedCats, setSelectedCats] = useState<string[]>(() => categories);
-  const [submitting, setSubmitting] = useState(false);
-
-  const toggleOne = (studentId: string, checked: boolean) => {
-    setSelectedIds((prev) =>
-      checked ? [...prev, studentId] : prev.filter((id) => id !== studentId),
-    );
-  };
-
-  const submit = async () => {
-    if (selectedIds.length === 0) {
-      toast.error("请选择要录入的学生");
-      return;
-    }
-    if (selectedCats.length === 0) {
-      toast.error("请至少选择一个类别");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const result = await batchAddEntries({
-        record_id: recordId,
-        entries_text: selectedIds.join("\n"),
-        categories: selectedCats,
-        default_credits: parseFloat(credits) || 0,
-      });
-      if (result.success) {
-        let message = `批量录入成功！新增: ${result.added}，更新: ${result.updated}`;
-        if (result.errors.length > 0) message += `；错误: ${result.errors.join("；")}`;
-        toast.success(message);
-        onDone();
-      } else {
-        toast.error(result.message || "录入失败");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error, "录入失败"));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title={`批量录入已签到学生（${selectedIds.length}/${students.length} 人）`}>
-        <div className="mb-3 max-h-48 overflow-y-auto rounded-md border border-[#e5e5e5] p-2">
-          <label className="flex items-center gap-2 px-1 py-1 text-sm font-medium">
-            <Checkbox
-              checked={selectedIds.length === students.length}
-              onCheckedChange={(checked) =>
-                setSelectedIds(checked === true ? students.map((s) => s.student_id) : [])
-              }
-            />
-            全选
-          </label>
-          {students.map((student) => (
-            <label
-              key={student.student_id}
-              className="flex items-center gap-2 px-1 py-1 text-sm"
-            >
-              <Checkbox
-                checked={selectedIds.includes(student.student_id)}
-                onCheckedChange={(checked) => toggleOne(student.student_id, checked === true)}
-              />
-              <span className="font-mono">{student.student_id}</span>
-              <span>{student.student_name}</span>
-              {student.intended_category ? (
-                <span className="text-xs text-[#999]">意向：{student.intended_category}</span>
-              ) : null}
-            </label>
-          ))}
-        </div>
-        <Field label="学分" required>
-          <Input
-            type="number"
-            step="0.1"
-            value={credits}
-            onChange={(e) => setCredits(e.target.value)}
-            className="max-w-[200px]"
-          />
-        </Field>
-        <Field label="类别（默认全选，可修改；意向类别仅供参考）" required>
-          <CheckboxGroup
-            options={categories}
-            selected={selectedCats}
-            onChange={setSelectedCats}
-            idPrefix="batch-checkin-cat"
-          />
-        </Field>
-        <div className="flex gap-3 mt-2">
-          <Button className="flex-1" onClick={submit} disabled={submitting}>
-            {submitting ? "录入中..." : "批量录入"}
-          </Button>
-          <Button variant="secondary" className="flex-1" onClick={onClose}>
-            取消
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function BatchAddEntriesDialog({
-  open,
-  onOpenChange,
-  recordId,
-  activityCategories,
-  onDone,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  recordId: string;
-  activityCategories: string[];
-  onDone: () => void;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="批量添加条目">
-        <BatchAddEntriesForm
-          recordId={recordId}
-          activityCategories={activityCategories}
-          onOpenChange={onOpenChange}
-          onDone={onDone}
-        />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function BatchAddEntriesForm({
-  recordId,
-  activityCategories,
-  onOpenChange,
-  onDone,
-}: {
-  recordId: string;
-  activityCategories: string[];
-  onOpenChange: (open: boolean) => void;
-  onDone: () => void;
-}) {
-  const [defaultCredits, setDefaultCredits] = useState("0");
-  const [selected, setSelected] = useState<string[]>(() => activityCategories);
-  const [text, setText] = useState("");
-
-  const submit = async () => {
-    if (selected.length === 0) {
-      toast.error("请至少选择一个类别");
-      return;
-    }
-    try {
-      const result = await batchAddEntries({
-        record_id: recordId,
-        entries_text: text,
-        categories: selected,
-        default_credits: parseFloat(defaultCredits) || 0,
-      });
-      if (result.success) {
-        let message = `批量操作成功！新增: ${result.added}，更新: ${result.updated}`;
-        if ((result.ignored ?? 0) > 0) message += `，忽略: ${result.ignored}（姓名无匹配）`;
-        if (result.errors.length > 0) message += `；错误: ${result.errors.join("；")}`;
-        toast.success(message);
-        onOpenChange(false);
-        onDone();
-      } else {
-        toast.error(result.message || "操作失败");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error, "操作失败"));
-    }
-  };
-
-  return (
-    <>
-      <p className="text-sm">格式：姓名或学号 或 姓名或学号,学分（每行一个条目）</p>
-      <p className="text-xs text-[#616161] mt-1 mb-3 leading-relaxed">
-        • 纯数字视为学号，无论学生是否存在都保留
-        <br />• 非数字视为姓名，匹配系统中的学生，无匹配则忽略
-        <br />• 多个同名学生都会被匹配
-        <br />• 如果不带学分，使用下方默认学分
-      </p>
-      <Field label="默认学分">
-        <Input
-          type="number"
-          step="0.1"
-          value={defaultCredits}
-          onChange={(e) => setDefaultCredits(e.target.value)}
-          className="max-w-[200px]"
-        />
-      </Field>
-      <Field label="类别选择（可多选）" required>
-        <CheckboxGroup
-          options={activityCategories}
-          selected={selected}
-          onChange={setSelected}
-          idPrefix="batch-entry-cat"
-        />
-      </Field>
-      <Field label="条目数据">
-        <Textarea
-          rows={8}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder={"2021001,2\n张三,3\n李四\n王五"}
-        />
-      </Field>
-      <div className="flex gap-3 mt-2">
-        <Button className="flex-1" onClick={submit}>
-          添加
-        </Button>
-        <Button variant="secondary" className="flex-1" onClick={() => onOpenChange(false)}>
-          取消
-        </Button>
-      </div>
-    </>
-  );
-}
-
-function BatchUpdateDialog({
-  open,
-  onOpenChange,
-  recordId,
-  activityCategories,
-  selectedIds,
-  onDone,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  recordId: string;
-  activityCategories: string[];
-  selectedIds: string[];
-  onDone: () => void;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="批量修改条目">
-        <BatchUpdateForm
-          recordId={recordId}
-          activityCategories={activityCategories}
-          selectedIds={selectedIds}
-          onOpenChange={onOpenChange}
-          onDone={onDone}
-        />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function BatchUpdateForm({
-  recordId,
-  activityCategories,
-  selectedIds,
-  onOpenChange,
-  onDone,
-}: {
-  recordId: string;
-  activityCategories: string[];
-  selectedIds: string[];
-  onOpenChange: (open: boolean) => void;
-  onDone: () => void;
-}) {
-  const [credits, setCredits] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-
-  const submit = async () => {
-    const newCredits = credits ? parseFloat(credits) : null;
-    const newCategories = selected.length > 0 ? selected : null;
-    if (newCredits === null && newCategories === null) {
-      toast.error("请至少修改学分或类别");
-      return;
-    }
-    if (selectedIds.length === 0) {
-      toast.error("请选择要修改的条目");
-      return;
-    }
-    try {
-      const result = await batchUpdateEntries({
-        record_id: recordId,
-        student_ids: selectedIds,
-        credits: newCredits,
-        categories: newCategories,
-      });
-      if (result.success) {
-        toast.success(`批量修改成功！修改了 ${result.updated ?? 0} 个条目`);
-        onOpenChange(false);
-        onDone();
-      } else {
-        toast.error(result.message || "修改失败");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error, "修改失败"));
-    }
-  };
-
-  return (
-    <>
-      <Field label="新学分（留空则不修改）">
-        <Input
-          type="number"
-          step="0.1"
-          value={credits}
-          onChange={(e) => setCredits(e.target.value)}
-          placeholder="留空不修改"
-        />
-      </Field>
-      <Field label="新类别（不选则不修改）">
-        <CheckboxGroup
-          options={activityCategories}
-          selected={selected}
-          onChange={setSelected}
-          idPrefix="batch-update-cat"
-        />
-      </Field>
-      <div className="flex gap-3 mt-2">
-        <Button className="flex-1" onClick={submit}>
-          修改
-        </Button>
-        <Button variant="secondary" className="flex-1" onClick={() => onOpenChange(false)}>
-          取消
-        </Button>
-      </div>
-    </>
   );
 }
 

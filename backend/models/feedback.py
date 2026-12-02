@@ -33,6 +33,7 @@ class Feedback(db.Model):
     handled_at = db.Column(db.DateTime, nullable=True)
 
     # ---- 活动漏录的结构化字段 ----
+    activity_id = db.Column(db.String(36), nullable=False, default="")
     activity_name = db.Column(db.String(200), nullable=False, default="")
     record_name = db.Column(db.String(200), nullable=False, default="")
     credits = db.Column(db.Float, nullable=False, default=0)

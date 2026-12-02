@@ -4,7 +4,13 @@ Entry.student_id intentionally has no foreign key: the legacy system allows
 credit entries for students who are not present in the student table.
 """
 
+from uuid import uuid4
+
 from backend.extensions import db
+
+
+def default_activity_slots():
+    return [{"id": str(uuid4()), "name": "", "time": "", "record_id": "", "capacity": 0}]
 
 
 class RecordCategory(db.Model):
@@ -54,6 +60,7 @@ class Activity(db.Model):
     name = db.Column(db.String(200), nullable=False, index=True)
     department = db.Column(db.String(100), nullable=False, default="")
     created_by = db.Column(db.String(100), db.ForeignKey("admins.admin_id"), nullable=True)
+    sessions = db.Column(db.JSON(none_as_null=True), nullable=True, default=default_activity_slots)
     has_questionnaire = db.Column(db.Boolean, nullable=False, default=False)
     questionnaire_start = db.Column(db.DateTime, nullable=True)
     questionnaire_end = db.Column(db.DateTime, nullable=True)

@@ -72,7 +72,7 @@ export function AnswerPanel({
 
   return (
     <div>
-      <div className="mb-3 text-[15px] leading-relaxed text-[#333]">
+      <div className="question-label mb-3">
         <Markdown text={question.question_text || "（未命名题目）"} />
         {question.required ? <span className="ml-1 text-danger text-sm">* 必填</span> : null}
       </div>

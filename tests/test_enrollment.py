@@ -1,7 +1,6 @@
 from datetime import timedelta
-from io import BytesIO
+from tsv_upload import downloaded, tsv_file
 
-from openpyxl import Workbook
 from sqlalchemy import text
 
 from backend.models import ActivityQuestionnaire, Student
@@ -51,14 +50,9 @@ def test_partial_import_and_storage(app, database, seed_legacy_payload, minimal_
     headers = {"Authorization": login("system", "adminpass", "admin")}
     student = database.session.get(Student, "1001")
     original = (student.name, student.wechat, student.password_hash)
-    book = Workbook()
-    book.active.append(["手机号", "学号", "微信号"])
-    book.active.append(["13700000001", "1001", ""])
-    book.active.append(["13700000002", "0009", ""])
-    buf = BytesIO()
-    book.save(buf)
-    buf.seek(0)
-    result = client.post("/api/admin/students/batch", data={"file": (buf, "报名.xlsx")}, headers=headers).json
+    header, = downloaded(client, "/api/admin/students/batch", headers)
+    file = tsv_file(header, [["1001","","","13700000001","",""],["0009","","","13700000002","",""]])
+    result = client.post("/api/admin/students/batch", data={"file": file}, headers=headers).json
     assert result["updated"] == 1 and result["added"] == 0 and len(result["errors"]) == 1
     database.session.refresh(student)
     assert (student.name, student.wechat, student.password_hash) == original

@@ -52,8 +52,12 @@ export function errorMessage(error: unknown, fallback = "操作失败"): string 
 }
 
 /** Download an authenticated file endpoint as a browser save dialog. */
-export async function downloadFile(path: string, fallbackName: string): Promise<void> {
-  const response = await api.get(path, { responseType: "blob" });
+export async function downloadFile(path: string, fallbackName: string, postData?: object): Promise<void> {
+  const response = await api.request({url:path, method:postData ? "POST" : "GET", data:postData, responseType:"blob"});
+  if (String(response.headers["content-type"] ?? "").includes("application/json")) {
+    const result = JSON.parse(await response.data.text());
+    throw new Error(result.message || "下载失败");
+  }
   const disposition = String(response.headers["content-disposition"] ?? "");
   const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
   const plainMatch = disposition.match(/filename="?([^";]+)"?/i);

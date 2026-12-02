@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import secrets
 from datetime import datetime
 
@@ -12,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.auth.decorators import require_admin, require_system_admin
 from backend.extensions import db
 from backend.models import Student
-from backend.services.enrollment_import import read_enrollment_rows
+from backend.services.batch_tsv import STUDENT_HEADER, read_rows, template_file
 from backend.services.exporters import xlsx_file_response
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.otp_service import clear_totp, has_totp, revoke_trusted_devices
@@ -142,13 +141,17 @@ def manage_students():
     )
 
 
+@admin_students_bp.get("/api/admin/students/batch/template")
+@require_system_admin
+def student_import_template():
+    return template_file("学生建档与更新模板", STUDENT_HEADER)
+
+
 @admin_students_bp.post("/api/admin/students/batch")
 @require_system_admin
 def batch_students():
     if request.content_length and request.content_length > 5 * 1024 * 1024:
         return _error("文件过大，请拆分为 5 MB 以内的文件", 413)
-    data = request.get_json(silent=True) or {}
-    csv_data = data.get("csv_data", "")
     added = 0
     updated = 0
     errors: list[str] = []
@@ -158,7 +161,10 @@ def batch_students():
     try:
         planned = []
         seen = set()
-        for line_number, fields, error in read_enrollment_rows(csv_data, request.files.get("file")):
+        for line_number, values in read_rows(STUDENT_HEADER):
+            fields = {key: values[label] for key, label in zip(
+                ("student_id", "name", "password", "phone", "wechat", "suggestion"), STUDENT_HEADER) if label in values}
+            error = ""
             student_id = fields.get("student_id", "")
             if not error and (not student_id.isascii() or not student_id.isdigit() or len(student_id) > 32):
                 error = "请提供有效学号（保留前导零）"
@@ -216,12 +222,9 @@ def batch_students():
                     setattr(student, field, fields[field])
                     student.info_updated_at = datetime.now()
         db.session.commit()
-    except (csv.Error, UnicodeError):
-        db.session.rollback()
-        return _error("请检查文件编码（UTF-8）和 CSV 引号；本批次未保存")
     except ValueError as exc:
         db.session.rollback()
-        return _error(str(exc))
+        return _error(str(exc), 400)
     except IntegrityError:
         db.session.rollback()
         return _error("学生资料已被其他操作修改，请刷新后重新导入", 409)

@@ -29,6 +29,8 @@ import { AnswerPanel } from "@/components/AnswerPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/common";
+import { chosenCategories, completeOrder, slotLabel } from "@/lib/questions";
+import { RegistrationFields } from "@/components/RegistrationFields";
 import { QuestionDocument } from "@/components/QuestionDocument";
 import { CheckinBadge, RegistrationBadge } from "@/components/StatusBadge";
 import { useWindowRefresh } from "@/lib/useWindowRefresh";
@@ -267,7 +269,7 @@ function AvailableCard({
       <div className="flex items-start justify-between mb-3">
         <h3 className="text-lg font-semibold text-[#1976d2]">📋 {questionnaire.title}</h3>
         {questionnaire.is_registered ? (
-          questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
+          questionnaire.allocation_failed ? <Badge variant="unqualified">报名失败</Badge> : questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
             <Badge variant="waitlist">候补</Badge>
           ) : (
             <Badge variant="qualified">成功</Badge>
@@ -288,7 +290,7 @@ function AvailableCard({
         <div>
           <strong>人数：</strong>已报名 {questionnaire.response_count}/{maxText}
         </div>
-        {questionnaire.sessions.map(s => <div key={s.name}>{s.name}：已分配 {s.assigned}/{s.capacity}</div>)}
+        {questionnaire.sessions.map(s => <div key={s.id}>{slotLabel(s)}：已分配 {s.assigned}/{s.capacity || "不限"}</div>)}
         {isFull && !questionnaire.is_registered ? (
           <div className="text-[#ff9800]">
             <strong>提示：</strong>名额已满，报名后将进入候补名单
@@ -298,7 +300,7 @@ function AvailableCard({
       <div className="mt-4">
         {questionnaire.is_registered ? (
           <Button disabled className="w-full">
-            {questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
+            {questionnaire.allocation_failed ? "报名失败" : questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
           </Button>
         ) : (
           <Button className="w-full" onClick={onRegister}>
@@ -336,7 +338,7 @@ function RegistrationCard({
           ) : null}
           <RegistrationBadge
             status={registration.status}
-            missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
+            failed={registration.allocation_failed} missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
             isEnded={registration.is_ended}
             isSelected={registration.is_selected}
             isWaitlist={registration.is_waitlist}
@@ -356,7 +358,7 @@ function RegistrationCard({
               : `第${registration.rank}位`}
           </div>
         ) : null}
-        {registration.assigned_session && <p><strong>分配场次：</strong>{registration.assigned_session}</p>}
+        {registration.assigned_session && <p><strong>分配场次：</strong>{registration.assigned_session} {registration.assigned_session_time.replace("T", " ")}</p>}
         {registration.intended_category ? (
           <div>
             <strong>意向类别：</strong>
@@ -559,15 +561,21 @@ function FillDialog({
   const navigate = useNavigate();
   const { user } = useAuth();
   // 意向类别由绑定记录的类别决定：多类别→文内单选槽位（缺省为"无"）；单一类别→静态值
-  const recordCategories = questionnaire.record_categories ?? [];
+  const slots = questionnaire.sessions;
+  const [sessionChoices, setSessionChoices] = useState(slots.length === 1 ? [slots[0].id] : existing?.session_choices ?? []);
+  const recordCategories = chosenCategories(slots, sessionChoices, questionnaire.record_categories ?? []);
   const showCategorySlot = recordCategories.length >= 2;
-  const [preferences, setPreferences] = useState(existing?.category_preferences ?? []);
+  const [preferences, setPreferences] = useState(() => completeOrder(recordCategories, existing?.category_preferences));
+  const changeSlots = (ids: string[]) => {
+    setSessionChoices(ids);
+    setPreferences(prev => completeOrder(chosenCategories(slots, ids, []), prev));
+  };
   const [answers, setAnswers] = useState<CustomAnswers>(existing?.custom_answers ?? {});
   // 正在侧栏作答的题目
-  const [answerQid, setAnswerQid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
+    if (slots.length > 1 && !sessionChoices.length) return toast.error("请至少选择一个可参加的场次");
     for (const question of questionnaire.custom_questions ?? []) {
       if (question.question_type === "description") continue;
       const answer = answers[question.question_id]?.answer;
@@ -592,6 +600,7 @@ function FillDialog({
         questionnaire_id: questionnaire.questionnaire_id,
         intended_category: preferences[0] ?? "",
         category_preferences: preferences,
+        session_choices: sessionChoices,
         custom_answers: answers,
       };
       const result = existing
@@ -623,70 +632,26 @@ function FillDialog({
     phone: profile?.phone ?? "",
     wechat: profile?.wechat ?? "",
     activity_name: questionnaire.activity_id ? questionnaire.activity_name : "",
-    record_name: questionnaire.record_name ?? "",
-    category: effectiveCategory,
+    record_name: [...new Set(slots.filter(s => sessionChoices.includes(s.id)).map(s => s.record_name).filter(Boolean))].join("、") || questionnaire.record_name || "未绑定",
+    category: effectiveCategory || "无适用类别",
+    session: sessionChoices.map(id => slots.find(s => s.id === id)).filter(s => !!s).map(slotLabel).join(" → ") || "待选择",
   };
-
-  const answerQuestion = answerQid
-    ? (questionnaire.custom_questions ?? []).find((q) => q.question_id === answerQid) ?? null
-    : null;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         title={existing ? `修改报名 - ${questionnaire.title}` : questionnaire.title}
-        className={answerQuestion ? "max-w-4xl" : "max-w-xl"}
+        className="max-w-2xl"
       >
-        <div className="rounded-md bg-[#e3f2fd] px-3 py-3 mb-5 text-sm">
-          <strong>提示：</strong>个人信息已自动填入文中；点击文中的题目槽位，在右侧作答（支持 Markdown 与公式）
-        </div>
-
-        <div className="flex flex-col gap-5 items-stretch md:flex-row md:items-start">
-          <div className="min-w-0 flex-1">
-            <QuestionDocument
-              body={bodyOf(questionnaire)}
-              questions={questionnaire.custom_questions ?? []}
-              answers={answers}
-              onAnswer={(qid) => setAnswerQid((prev) => (prev === qid ? null : qid))}
-              activeQid={answerQid}
-              fields={letterFields}
-              categorySlot={
-                showCategorySlot
-                  ? {
-                      options: recordCategories,
-                      value: preferences,
-                      onChange: setPreferences,
-                    }
-                  : null
-              }
-            />
-          </div>
-
-          {answerQuestion ? (
-            <div className="w-full md:w-72 shrink-0 rounded-md border border-[#e8e2d5] bg-[#fdfcf8] p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <strong className="text-sm text-[#555]">作答</strong>
-                <button
-                  type="button"
-                  onClick={() => setAnswerQid(null)}
-                  className="text-[#999] hover:text-[#333]"
-                  title="收起"
-                >
-                  ✕
-                </button>
-              </div>
-              <AnswerPanel
-                question={answerQuestion}
-                answer={answers[answerQuestion.question_id]?.answer}
-                onChange={(answer) =>
-                  setAnswers((prev) => ({
-                    ...prev,
-                    [answerQuestion.question_id]: { answer },
-                  }))
-                }
-              />
-            </div>
-          ) : null}
+        <div className="space-y-4">
+          <RegistrationFields slots={slots} choices={sessionChoices} onChoices={changeSlots}
+            categories={recordCategories} preferences={preferences} onPreferences={setPreferences}/>
+          <QuestionDocument body={bodyOf(questionnaire)} questions={questionnaire.custom_questions ?? []} answers={answers}
+            fields={letterFields} onAnswer={qid => document.getElementById("answer-" + qid)?.scrollIntoView({block:"center"})}/>
+          {questionnaire.custom_questions.filter(q => q.question_type !== "description").map(q =>
+            <section className="registration-question" id={"answer-" + q.question_id} key={q.question_id}>
+              <AnswerPanel question={q} answer={answers[q.question_id]?.answer} onChange={answer => setAnswers(prev => ({...prev,[q.question_id]:{answer}}))}/>
+            </section>)}
         </div>
 
         <div className="flex gap-3 mt-6">

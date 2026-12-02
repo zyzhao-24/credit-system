@@ -53,7 +53,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
 
     mine2 = client.get("/api/student/questionnaires/my_registrations", headers={"Authorization": student2}).get_json()["registrations"][0]
     assert mine2["rank"] == 2
-    assert mine2["is_waitlist"] is True
+    assert mine2["allocation_failed"] is True
 
     responses = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}", headers={"Authorization": system}
@@ -76,7 +76,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
     assert resubmitted.get_json()["success"] is True
     mine1 = client.get("/api/student/questionnaires/my_registrations", headers={"Authorization": student1}).get_json()["registrations"][0]
     assert mine1["rank"] == 2
-    assert mine1["is_waitlist"] is True
+    assert mine1["allocation_failed"] is True
 
     exported = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}/export",
@@ -96,7 +96,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
     assert "备注" in header  # 问卷题目答案各一列
     statuses = [row[7] for row in sheet.iter_rows(min_row=2, values_only=True)]
     # 取消后重新提交会重新激活，导出时应为候补 + 成功
-    assert "候补" in statuses and "成功" in statuses
+    assert "失败" in statuses and "成功" in statuses
 
 
 def test_standalone_questionnaire_and_snapshot(app, database, seed_legacy_payload, minimal_payload, login):
@@ -428,7 +428,9 @@ def test_record_binding_and_category_resolution(app, database, seed_legacy_paylo
         ).get_json()
 
     # 选了活动必须选记录；记录必须属于该活动
-    assert create(activity_id, "")["success"] is False
+    default_template = create(activity_id, "")
+    assert default_template["success"]
+    client.delete(f"/api/admin/questionnaire/{default_template['questionnaire_id']}", headers={"Authorization": system})
     assert create(activity_id, "no-such-record")["success"] is False
 
     created = create(activity_id, record_id)
@@ -461,7 +463,8 @@ def test_record_binding_and_category_resolution(app, database, seed_legacy_paylo
     responses = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}", headers={"Authorization": system}
     ).get_json()["responses"]
-    assert responses[0]["intended_category"] == "无"
+    assert responses[0]["intended_category"] == responses[0]["category_preferences"][0]
+    assert set(responses[0]["category_preferences"]) == set(["思想品德", "学业发展", "文体活动"])
     # 快照含记录信息，类别题状态随快照保存
     snapshot = responses[0]["template_snapshot"]
     assert snapshot["record_id"] == record_id
@@ -890,26 +893,14 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         f"/api/admin/questionnaire/response/{r3}/checkin/code",
         headers={"Authorization": editor},
     ).get_json()
-    assert gen["success"] is True and len(gen["checkin_code"]) == 6
-    # 别人的码对本人无效
-    assert client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": gen["checkin_code"]},
-        headers={"Authorization": student2},
-    ).get_json()["success"] is False
-    third = client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": gen["checkin_code"]},
-        headers={"Authorization": student3},
-    ).get_json()
-    assert third["success"] is True and third["checkin_state"] == "valid"
+    assert gen["success"] is False
 
     responses = client.get(
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
     ).get_json()["responses"]
     by_student = {r["student_id"]: r for r in responses}
     assert by_student["1001"]["checkin_state"] == "valid"
-    assert by_student["1003"]["checkin_state"] == "valid"
+    assert by_student["1003"]["checkin_state"] == "none"
     assert by_student["1002"]["checkin_state"] == "none"
 
     # 已签到不能标记缺席（需先取消签到）
@@ -963,7 +954,7 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
     assert by_student["1001"]["absent"] is True and by_student["1001"]["is_selected"] is False
     # 1002 转正为成功（占名额），1003 仍是候补但已确认的签到保持有效
     assert by_student["1002"]["is_selected"] is True and by_student["1002"]["is_waitlist"] is False
-    assert by_student["1003"]["checkin_state"] == "valid"
+    assert by_student["1003"]["checkin_state"] == "none"
 
     # 管理员直接标记签到成功（无需签到码），一次性码同时作废；缺席者需先取消缺席
     r2 = by_student["1002"]["response_id"]
@@ -995,7 +986,7 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         "/api/admin/records/record-1/checked_in_missing", headers={"Authorization": editor}
     ).get_json()["students"]
     missing_ids = {s["student_id"] for s in missing}
-    assert "1003" in missing_ids and "1001" not in missing_ids
+    assert "1002" in missing_ids and "1003" not in missing_ids and "1001" not in missing_ids
     assert (
         client.get(
             "/api/admin/records/record-1/checked_in_missing",
@@ -1027,18 +1018,12 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
     ).get_json()["responses"]
     r4 = next(r for r in responses if r["student_id"] == "1004")
-    assert r4["is_waitlist"] is True and r4["checkin_code"] == ""
+    assert r4["allocation_failed"] is True and r4["checkin_code"] == ""
     gen4 = client.post(
         f"/api/admin/questionnaire/response/{r4['response_id']}/checkin/code",
         headers={"Authorization": editor},
     ).get_json()
-    assert gen4["success"] is True
-    late = client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": gen4["checkin_code"]},
-        headers={"Authorization": student4},
-    ).get_json()
-    assert late["success"] is True and late["checkin_state"] == "valid"
+    assert gen4["success"] is False
 
     # 关闭签到：未使用的码全部作废，之后不能再签到
     closed = client.post(

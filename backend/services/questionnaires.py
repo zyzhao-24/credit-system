@@ -67,6 +67,8 @@ def normalize_custom_questions(questions: list[dict[str, Any]], preserve_ids: bo
         seen_ids.add(qid)
         question["order"] = index + 1
         question_type = question.get("question_type")
+        if question_type == "sessions":
+            return None, "请在活动管理中配置场次，再将场次信息字段插入正文"
         if question_type not in QUESTION_TYPES:
             return None, f"题目{index + 1}类型无效"
         if not question.get("question_text"):
@@ -84,15 +86,6 @@ def normalize_custom_questions(questions: list[dict[str, Any]], preserve_ids: bo
         else:
             question["options"] = []
             question["allow_other"] = False
-        if question_type == "sessions":
-            if any(q["question_type"] == "sessions" for q in normalized):
-                return None, "一份报名问卷只能关联一道场次题"
-            caps = question.get("capacities")
-            if not isinstance(caps, list) or len(caps) != len(options) or any(type(n) is not int or n < 1 for n in caps):
-                return None, "每个场次均需设置正整数名额"
-            if question.get("allocation_mode", "live") not in {"live", "batch", "deadline"}:
-                return None, "场次分配时机无效"
-            question["required"] = True
         if question_type == "datetime" and (question.get("datetime_mode", "datetime-local") not in DATETIME_FORMATS
                                             or question.get("datetime_style", "native") not in {"native", "slash", "chinese"}):
             return None, "日期时间格式无效"
@@ -226,6 +219,7 @@ def synthesize_body(questions: list[dict[str, Any]]) -> list[list[dict[str, Any]
 
 # 正文可嵌入的信息槽位：提交时自动取学生档案与问卷绑定信息
 BODY_FIELDS = {
+    "session",
     "student_name",   # 姓名
     "student_id",     # 学号
     "phone",          # 手机号
@@ -310,7 +304,20 @@ def bound_record(template: ActivityQuestionnaire) -> Record | None:
     return record
 
 
-def record_categories(template: ActivityQuestionnaire) -> list[str]:
+def record_categories(template: ActivityQuestionnaire, choices=None) -> list[str]:
+    from backend.services.session_allocation import session_config
+
+    config = session_config(template)
+    if config:
+        categories = {}
+        for slot in config["slots"]:
+            if choices is not None and slot["id"] not in choices:
+                continue
+            record = db.session.get(Record, slot["record_id"]) if slot["record_id"] else None
+            if record and record.activity_id == template.activity_id:
+                categories.update(dict.fromkeys(record.categories))
+        return list(categories)
+
     record = bound_record(template)
     return list(record.categories) if record else []
 
@@ -320,45 +327,28 @@ def questionnaire_has_category_question(template: ActivityQuestionnaire) -> bool
     return len(record_categories(template)) >= 2
 
 
-def resolve_intended_category(template: ActivityQuestionnaire, requested: str) -> tuple[str, str | None]:
-    """按绑定记录解析意向类别，返回 (类别, 错误消息)。
-
-    - 未绑定记录/独立问卷：无类别概念，存空串；
-    - 记录只有一个类别：无需提问，自动归入该类别；
-    - 多个类别：须为记录的候选类别之一，缺省（未作答）时为"无"。
-    """
-    categories = record_categories(template)
-    if not categories:
-        return "", None
-    if len(categories) == 1:
-        return categories[0], None
-    requested = requested.strip()
-    if not requested or requested == "无":
-        return "无", None
-    if requested not in categories:
-        return "", "意向类别不在该记录的可行类别中"
-    return requested, None
-
-
-def category_order(template, data):
+def category_order(template, data, choices=None, *, allow_missing=False):
+    options = record_categories(template, choices)
     requested = data.get("category_preferences")
     if requested is None:
-        old_value = data.get("intended_category", "")
-        if not isinstance(old_value, str):
-            return "", [], "意向类别格式无效"
-        value, error = resolve_intended_category(template, old_value.strip())
-        return value, [value] if value and value != "无" else [], error
-    options = record_categories(template)
-    if not isinstance(requested, list) or any(not isinstance(v, str) or v not in options for v in requested) or len(set(requested)) != len(requested):
-        return "", [], "意向类别排序无效"
-    value, error = resolve_intended_category(template, requested[0] if requested else "")
-    return value, requested or ([value] if value and value != "无" else []), error
+        # Old clients submitted only the first preference. Complete their
+        # ordering deterministically using the record order.
+        first = data.get("intended_category", "")
+        if first and first != "无" and first not in options:
+            return "", [], "意向类别不属于所选场次"
+        requested = ([first] if first in options else []) + [v for v in options if v != first]
+    if allow_missing and requested == []:
+        requested = options
+    if (not isinstance(requested, list) or any(not isinstance(v, str) for v in requested)
+            or len(requested) != len(options) or set(requested) != set(options)):
+        return "", [], "请为所选场次的全部意向类别排序"
+    return requested[0] if requested else "", requested, None
 
 
 def template_snapshot(template: ActivityQuestionnaire) -> dict[str, Any]:
     """提交时随响应保存的问卷快照：模板后续修改不影响历史提交的解读。"""
     record = bound_record(template)
-    categories = list(record.categories) if record else []
+    categories = record_categories(template)
     return {
         "title": template.title,
         "version": template.version,
@@ -494,9 +484,9 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
     候补默认不分配签到码，需要时由管理员逐人手动生成。
     """
     from backend.services.ranking import active_rank_map
-    from backend.services.session_allocation import session_question
+    from backend.services.session_allocation import checkin_enabled, session_config
 
-    sessions = session_question(template.custom_questions)
+    sessions = session_config(template)
     assigned = 0
     ranks = active_rank_map(template.questionnaire_id)
     responses = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id).all()
@@ -505,7 +495,7 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
         rank = ranks.get(response.response_id)
         if not rank or response.checked_in_at or response.checkin_code:
             continue
-        if sessions and not response.assigned_session:
+        if sessions and not checkin_enabled(template, response):
             continue
         if template.max_participants > 0 and not sessions and rank > template.max_participants:
             continue
@@ -514,9 +504,10 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
     return assigned
 
 
-def clear_checkin_codes(questionnaire_id: str) -> None:
+def clear_checkin_codes(questionnaire_id: str, slot=None) -> None:
     """关闭签到时作废该问卷的全部签到码。"""
     for response in QuestionnaireResponse.query.filter_by(
         questionnaire_id=questionnaire_id
     ).all():
-        response.checkin_code = ""
+        if slot is None or response.assigned_session == slot:
+            response.checkin_code = ""

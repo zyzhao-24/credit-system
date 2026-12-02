@@ -46,6 +46,8 @@ class ActivityQuestionnaire(db.Model):
     checkin_open = db.Column(db.Boolean, nullable=False, default=False)
     # 已废弃：早期版本的全问卷共享签到码，现为每人一码，此列仅留作历史兼容
     checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
+    archived_session_config = db.Column(db.JSON, nullable=True)
+    open_sessions = db.Column(db.JSON, nullable=True, default=list)
     sessions_locked = db.Column(db.Boolean, nullable=False, default=False)
     allocation_due = db.Column(db.DateTime, nullable=True)
     created_time = db.Column(db.DateTime, nullable=True)
@@ -78,6 +80,7 @@ class QuestionnaireResponse(db.Model):
     wechat = db.Column(EnrollmentField(), nullable=False, default="")
     intended_category = db.Column(db.String(100), nullable=False, default="")
     category_preferences = db.Column(EnrollmentField(structured=True), nullable=False, default=list)
+    session_choices = db.Column(EnrollmentField(structured=True), nullable=False, default=list)
     assigned_session = db.Column(db.Text, nullable=False, default="")
     custom_answers = db.Column(EnrollmentField(structured=True), nullable=False, default=dict)
     # 提交时的问卷快照（标题/类别题开关/自定义题目），问卷模板后续修改不影响历史提交

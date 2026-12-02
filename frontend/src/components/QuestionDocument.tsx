@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { RankedOptions } from "./RankedOptions";
 import type { CustomAnswers, CustomQuestion, QuestionnaireBody } from "@/api/types";
 import { Markdown, MarkdownInline } from "@/components/Markdown";
 import { answerDisplayText } from "@/lib/letter";
@@ -16,12 +15,7 @@ interface QuestionDocumentProps {
   activeQid?: string | null;
   /** 信息槽位的静态取值（姓名/学号/联系方式/活动/记录等） */
   fields?: LetterFields;
-  /** 意向类别槽位：多类别记录时为文内单选；否则显示 fields.category 静态值 */
-  categorySlot?: {
-    options: string[];
-    value: string[];
-    onChange: (value: string[]) => void;
-  } | null;
+
 }
 
 /**
@@ -35,14 +29,10 @@ export function QuestionDocument({
   onAnswer,
   activeQid,
   fields,
-  categorySlot,
 }: QuestionDocumentProps) {
   const questionMap = new Map(questions.map((question) => [question.question_id, question]));
 
   const renderField = (field: string) => {
-    if (field === "category" && categorySlot) {
-      return <RankedOptions label="意向学分类别" {...categorySlot} />;
-    }
     const value = fields?.[field as keyof LetterFields]?.trim();
     return (
       <span className="mx-1 inline-block border-b-2 border-[#b0b0b0] px-1 font-medium">
@@ -84,12 +74,10 @@ export function QuestionDocument({
     slots.set(key, part.type === "field" ? renderField(part.field) : question ? renderQuestionSlot(question) : null);
     return `[填写](${key})`;
   }).join("")).join("\n\n");
-  const hasCategory = body.some(parts => parts.some(p => p.type === "field" && p.field === "category"));
   return (
     <div className="questionnaire-paper">
       <Markdown text={source} components={{a: ({href, children}) => href && slots.has(href)
         ? <>{slots.get(href)}</> : <a href={href}>{children}</a>}} />
-      {categorySlot && !hasCategory && <div className="mt-4">意向学分类别 {renderField("category")}</div>}
     </div>
   );
 }

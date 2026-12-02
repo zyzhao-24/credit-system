@@ -62,7 +62,7 @@ export function AdminDashboard() {
         </TabsContent>
 
         <TabsContent value="feedback">
-          <FeedbackSection />
+          <FeedbackSection isSystemAdmin={isSystemAdmin} />
         </TabsContent>
 
         {isSystemAdmin ? (

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { BatchTsvDialog } from "@/components/BatchTsvDialog";
 import { FileDown } from "lucide-react";
 import { downloadFile, errorMessage } from "@/api/client";
 import {
-  batchImportStudents,
   changeStudentPasswordByAdmin,
   createStudent,
   deleteStudent,
@@ -304,39 +304,7 @@ function BatchStudentDialog({
   onOpenChange: (open: boolean) => void;
   onDone: () => void;
 }) {
-  const [csvData, setCsvData] = useState("");
-  const [file, setFile] = useState<File>();
-  const [importing, setImporting] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
   const [generated, setGenerated] = useState<GeneratedInitialPassword[]>([]);
-
-  const submit = async () => {
-    try {
-      setImporting(true);
-      setErrors([]);
-      const result = await batchImportStudents(csvData, file);
-      if (result.success) {
-        setErrors(result.errors);
-        toast.info(`新增 ${result.added}，更新 ${result.updated}，跳过 ${result.errors.length} 行`);
-        // 未填密码的新学生：随机初始密码仅本次响应可见，弹窗展示以便转交
-        if (result.generated_passwords && result.generated_passwords.length > 0) {
-          setGenerated(result.generated_passwords);
-        }
-        if (result.errors.length === 0) {
-          onOpenChange(false);
-          setCsvData("");
-          setFile(undefined);
-        }
-        onDone();
-      } else {
-        toast.error(result.message || "导入失败");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error, "导入失败"));
-    } finally {
-      setImporting(false);
-    }
-  };
 
   const generatedText = generated
     .map((item) => `${item.student_id},${item.name},${item.password}`)
@@ -353,35 +321,13 @@ function BatchStudentDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent title="批量导入学生">
-          <p className="text-sm">上传报名问卷的 XLSX（第一张工作表）或 UTF-8 CSV，也可直接粘贴含表头的数据。</p>
-          <p className="text-xs text-[#616161] mt-1 mb-3">按学号匹配；列名支持学号、姓名、密码、手机号、微信号、建议。空白保留原值。新学生需姓名，未指定密码时生成一次性初始密码。学号含前导零请将该列存为文本。无表头粘贴仍按学号、姓名、密码解析。</p>
-          {errors.length > 0 && <ul className="max-h-28 overflow-auto text-sm text-danger">
-            {errors.map((error) => <li key={error}>{error}</li>)}
-          </ul>}
-          <Field label="问卷文件">
-            <Input type="file" accept=".xlsx,.csv,.tsv" onChange={(e) => setFile(e.target.files?.[0])} />
-          </Field>
-          <Field label="学生数据">
-            <Textarea
-              rows={10}
-              disabled={!!file}
-              value={csvData}
-              onChange={(event) => setCsvData(event.target.value)}
-              placeholder={"学号,姓名,密码\n2021001,张三,\n2021002,李四,pass456"}
-            />
-          </Field>
-          <div className="flex gap-3 mt-2">
-            <Button className="flex-1" onClick={submit} disabled={importing || (!file && !csvData.trim())}>
-              {importing ? "正在导入…" : "导入"}
-            </Button>
-            <Button variant="secondary" className="flex-1" onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {open && <BatchTsvDialog title="批量导入学生" endpoint="/api/admin/students/batch"
+        onClose={() => onOpenChange(false)} onApplied={result => {
+          if (result.generated_passwords?.length) setGenerated(result.generated_passwords);
+          onDone();
+        }}>
+        <p>按学号建档或更新。新增需姓名，未填密码时生成随机初始密码；更新时空白字段保留原值。</p>
+      </BatchTsvDialog>}
       <Dialog open={generated.length > 0} onOpenChange={(o) => !o && setGenerated([])}>
         <DialogContent title="随机初始密码（仅显示一次）" className="max-w-[480px]">
           <p className="text-[13px] text-danger -mt-2 mb-3 leading-relaxed">

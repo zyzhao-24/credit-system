@@ -95,14 +95,14 @@ body {
   font-size: 1.1em;
 }
 .md-content code {
-  background: #f0eee8;
+  background: #eef2f6;
   border-radius: 3px;
   padding: 0 4px;
   font-size: 0.9em;
 }
 .md-content pre {
-  background: #f6f4ee;
-  border: 1px solid #e8e2d5;
+  background: #f6f8fb;
+  border: 1px solid #dce4ed;
   border-radius: 6px;
   padding: 8px 10px;
   overflow-x: auto;
@@ -113,7 +113,7 @@ body {
   padding: 0;
 }
 .md-content blockquote {
-  border-left: 3px solid #d8d0c0;
+  border-left: 3px solid #cbd5e1;
   padding-left: 10px;
   color: #666;
   margin: 0.3em 0 0.5em;
@@ -124,12 +124,12 @@ body {
 }
 .md-content th,
 .md-content td {
-  border: 1px solid #d8d0c0;
+  border: 1px solid #cbd5e1;
   padding: 3px 8px;
 }
 .md-content hr {
   border: none;
-  border-top: 1px solid #d8d0c0;
+  border-top: 1px solid #cbd5e1;
   margin: 0.6em 0;
 }
 .md-content a {
@@ -142,6 +142,13 @@ body {
 .md-inline .katex {
   font-size: 1.05em;
 }
+.registration-question { background: white; border: 1px solid #dce3ea; border-radius: .65rem; padding: 1rem; color: #273443; }
+.registration-question .question-label { color: #1c344d; font-size: 1rem; font-weight: 600; line-height: 1.5; }
+.registration-question .question-label .md-content {color: inherit; font-weight: inherit;}
+.ranked-options button { min-width: 1.6rem; min-height: 1.8rem; border-radius: .3rem; color: #35566e; }
+.ranked-options button:hover:enabled { background: #e2eaf1; }
+.ranked-options button:disabled { color: #b6c2ce; }
+.registration-question > p { color: #526174; font-size: .875rem; margin: .4rem 0; }
 .questionnaire-paper {
   background: #fff; border: 1px solid #dce3ea; border-radius: 0.75rem;
   padding: clamp(1rem, 3vw, 2rem); font-size: 0.97rem; line-height: 1.8;
@@ -153,7 +160,22 @@ body {
 .questionnaire-paper .md-content th { background: #eff4f8; }
 .questionnaire-paper .md-content :is(th, td) { padding: .35em .7em; }
 .questionnaire-paper .md-content blockquote { background: #f4f8fb; border-color: #82a6ba; padding: .5em 1em; }
-/* 文档段落：Markdown 段落保持首行缩进 */
+/* Shared typography for the editor preview, completed form and individual prompts. */
+:is(.questionnaire-paper, .registration-question) .md-content {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #26364a;
+  text-align: start; line-height: 1.75; overflow-wrap: anywhere;
+}
+:is(.questionnaire-paper, .registration-question) .md-content h1 { font-size: 1.6rem; letter-spacing: -.02em; }
+:is(.questionnaire-paper, .registration-question) .md-content h2 { font-size: 1.22rem; }
+:is(.questionnaire-paper, .registration-question) .md-content h3 { font-size: 1.05rem; }
+:is(.questionnaire-paper, .registration-question) .md-content :is(ol,ul) { margin-block: .55em .85em; padding-inline-start: 1.6em; }
+:is(.questionnaire-paper, .registration-question) .md-content li::marker { color: #47729c; }
+:is(.questionnaire-paper, .registration-question) .md-content table { width: 100%; font-size: .94em; }
+:is(.questionnaire-paper, .registration-question) .md-content th { background: #eff4fa; text-align: start; }
+:is(.questionnaire-paper, .registration-question) .md-content tr:nth-child(even) { background: #f8fafc; }
+:is(.questionnaire-paper, .registration-question) .md-content pre { border-radius: .5rem; padding: .8em 1em; }
+:is(.questionnaire-paper, .registration-question) .katex-display { overflow-x: auto; overflow-y: hidden; }
+
 .letter-paragraph > p {
   text-indent: 2em;
 }
@@ -257,7 +279,7 @@ body {
   text-decoration: line-through;
 }
 .body-editor .cm-md-code {
-  background: #f0eee8;
+  background: #eef2f6;
   border-radius: 3px;
   padding: 0 4px;
   font-family: Consolas, "Courier New", monospace;

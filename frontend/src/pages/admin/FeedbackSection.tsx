@@ -22,7 +22,7 @@ import { FeedbackOutcomeBadge } from "@/components/StatusBadge";
 /** 管理端反馈版块：待处理优先；BUG 回复结案；漏录核定修改后记录或拒绝。
  * 顶部可开关集中活动反馈（开启期间学生才能提交漏录申请；BUG 反馈常驻）。
  */
-export function FeedbackSection() {
+export function FeedbackSection({ isSystemAdmin }: {isSystemAdmin: boolean}) {
   const [feedbacks, setFeedbacks] = useState<FeedbackItem[] | null>(null);
   const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
   const [activities, setActivities] = useState<AdminActivity[]>([]);
@@ -52,10 +52,10 @@ export function FeedbackSection() {
       .catch(() => undefined);
     getAdminActivities()
       .then((data) => {
-        if (data.success) setActivities(data.activities);
+        if (data.success) setActivities(data.activities.filter(a => isSystemAdmin || a.can_edit));
       })
       .catch(() => undefined);
-  }, []);
+  }, [isSystemAdmin]);
 
   const toggleMissingOpen = async () => {
     setToggleBusy(true);
@@ -79,14 +79,14 @@ export function FeedbackSection() {
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <h2 className="text-xl font-semibold">学生反馈</h2>
         <div className="ml-auto flex items-center gap-2">
-          <Button
+          {isSystemAdmin && <Button
             size="sm"
             variant={missingOpen ? "success" : "secondary"}
             disabled={toggleBusy}
             onClick={toggleMissingOpen}
           >
             集中活动反馈：{missingOpen ? "已开启" : "已关闭"}
-          </Button>
+          </Button>}
           <Button size="sm" variant="secondary" onClick={load}>
             刷新
           </Button>
@@ -280,7 +280,7 @@ function MissingHandleForm({
           setRecordState({ activityId: activity.activity_id, records: data.records });
           const record = data.records.find((r) => r.record_name === forRecordName.trim());
           if (record) {
-            setCategories((prev) => prev.filter((c) => record.categories.includes(c)));
+            setCategories([...record.categories]);
           }
         }
       })
@@ -316,7 +316,7 @@ function MissingHandleForm({
   // 记录变化时剔除不在可行类别中的已选项（事件/异步回调中 setState）
   const constrainCategories = (record: AdminRecord | null) => {
     if (record) {
-      setCategories((prev) => prev.filter((c) => record.categories.includes(c)));
+      setCategories([...record.categories]);
     }
   };
 

@@ -16,9 +16,9 @@ from datetime import datetime
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func
 
-from backend.auth.decorators import require_admin, require_student
+from backend.auth.decorators import require_admin, require_student, require_system_admin
 from backend.extensions import db
-from backend.models import Activity, Category, Entry, Feedback, Record, Setting, Student
+from backend.models import Activity, ActivityAllowedEditor, Category, Entry, Feedback, Record, Setting, Student
 from backend.services.permissions import check_activity_edit_permission
 from backend.services.ranking import format_datetime
 
@@ -177,6 +177,7 @@ def submit_feedback():
         feedback.credits = credits
         feedback.categories = category_names
         activity = Activity.query.filter_by(name=activity_name).first()
+        feedback.activity_id = activity.activity_id if activity else ""
         if activity is None:
             if record_name:
                 return _error("活动不在系统中时无需填写记录名称")
@@ -302,8 +303,12 @@ def my_feedback():
 @feedback_bp.get("/api/admin/feedback")
 @require_admin
 def admin_feedback_list():
-    """反馈列表：待处理优先，其余按时间倒序。所有管理员可见可处理。"""
-    items = Feedback.query.all()
+    identity = g.current_identity
+    query = Feedback.query
+    if identity["role"] != "system_admin":
+        editable = db.select(ActivityAllowedEditor.activity_id).where(ActivityAllowedEditor.admin_id == identity["sub"])
+        query = query.filter(Feedback.type == "missing", Feedback.activity_id.in_(editable))
+    items = query.all()
     # 待处理按提交时间正序（先报先处理），已处理按时间倒序
     pending = sorted((i for i in items if i.status == "pending"), key=lambda i: i.created_at)
     resolved = sorted(
@@ -320,7 +325,7 @@ def admin_feedback_list():
 
 
 @feedback_bp.post("/api/admin/feedback/missing_open")
-@require_admin
+@require_system_admin
 def set_missing_feedback_open():
     """开启/关闭集中活动反馈。开启期间学生才能提交活动漏录申请；BUG 反馈常驻。"""
     data = request.get_json(silent=True) or {}
@@ -360,6 +365,11 @@ def handle_feedback(feedback_id: str):
     if item is None:
         return _error("反馈不存在")
     data = request.get_json(silent=True) or {}
+    identity = g.current_identity
+    if identity["role"] != "system_admin" and (
+        item.type != "missing" or not item.activity_id or not check_activity_edit_permission(identity, item.activity_id)
+    ):
+        return _error("没有该反馈的活动编辑权限", 403)
     action = data.get("action", "").strip()
     reply = data.get("reply", "").strip()
     if len(reply) > MAX_REPLY_LENGTH:
@@ -396,6 +406,10 @@ def handle_feedback(feedback_id: str):
         adjusted = data.get("adjustment", {}) or {}
         activity_name = str(adjusted.get("activity_name", "")).strip()
         record_name = str(adjusted.get("record_name", "")).strip()
+        if identity["role"] != "system_admin":
+            target = Activity.query.filter_by(name=activity_name).first()
+            if target is None or not check_activity_edit_permission(identity, target.activity_id):
+                return _error("没有目标活动的编辑权限", 403)
         if not activity_name or not record_name:
             return _error("请核定活动名称和记录名称")
         try:

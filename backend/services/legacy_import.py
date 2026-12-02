@@ -111,6 +111,7 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
             name=item["name"],
             department=item.get("department", ""),
             created_by=item.get("created_by") or None,
+            sessions=item.get("sessions", db.null()),
             has_questionnaire=item.get("has_questionnaire", False),
             questionnaire_start=parse_datetime(item.get("questionnaire_start")),
             questionnaire_end=parse_datetime(item.get("questionnaire_end")),
@@ -158,6 +159,9 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
                 activity_id=item["activity_id"],
                 title=item["title"],
                 start_time=parse_datetime(item["start_time"]),
+                record_id=item.get("record_id", ""),
+                archived_session_config=item.get("archived_session_config"),
+                open_sessions=item.get("open_sessions", db.null()),
                 sessions_locked=item.get("sessions_locked", False),
                 allocation_due=parse_datetime(item.get("allocation_due")),
                 end_time=parse_datetime(item["end_time"]),
@@ -179,6 +183,7 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
                 phone=item.get("phone", ""),
                 wechat=item.get("wechat", ""),
                 intended_category=item.get("intended_category", ""),
+                session_choices=item.get("session_choices", []),
                 assigned_session=item.get("assigned_session", ""),
                 category_preferences=item.get("category_preferences", []),
                 custom_answers=item.get("custom_answers", {}),
@@ -187,6 +192,9 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
             )
         )
 
+    from backend.services.session_allocation import migrate_legacy_sessions
+    db.session.flush()
+    migrate_legacy_sessions(commit=False)
     return {
         "students": len(payload.get("students", {})),
         "admins": len(payload.get("admins", {})),

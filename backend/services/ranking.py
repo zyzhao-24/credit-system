@@ -8,7 +8,7 @@ from typing import Any
 from backend.models import ActivityQuestionnaire, QuestionnaireResponse
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.questionnaires import registration_state
-from backend.services.session_allocation import session_question
+from backend.services.session_allocation import session_config
 
 
 def format_datetime(value: datetime | None) -> str:
@@ -40,18 +40,28 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
             is_waitlist = rank > questionnaire.max_participants
         else:
             is_selected = True
-    sessions = session_question(questionnaire.custom_questions)
+    sessions = session_config(questionnaire)
+    failed = False
     pending = False
     missing_choices = False
     if sessions and response.status == "active" and not absent:
-        missing_choices = not (response.custom_answers or {}).get(sessions["question_id"], {}).get("answer")
-        pending = not missing_choices and not questionnaire.sessions_locked and (sessions.get("allocation_mode") == "deadline" or questionnaire.allocation_due is not None)
+        missing_choices = len(sessions["slots"]) > 1 and not response.session_choices
         is_selected = bool(response.assigned_session)
-        is_waitlist = not is_selected and not pending and not missing_choices
+        failed = not is_selected and not pending and not missing_choices
+        is_waitlist = False
+    slots = {s["id"]: s for s in sessions["slots"]} if sessions else {}
+    labels = {key: (s["name"] or "未命名场次") for key, s in slots.items()}
+    assigned_slot = slots.get(response.assigned_session, {})
     return {
+        "assigned_session_id": response.assigned_session or "",
+        "assigned_session_time": assigned_slot.get("time", ""),
+        "assigned_record_id": assigned_slot.get("record_id", ""),
+        "session_choice_names": [labels.get(i, i) for i in response.session_choices or []],
         "needs_session_choices": missing_choices,
         "allocation_pending": pending,
-        "assigned_session": response.assigned_session or "",
+        "assigned_session": labels.get(response.assigned_session, ""),
+        "session_choices": response.session_choices or [],
+        "allocation_failed": failed,
         "rank": rank,
         "is_waitlist": is_waitlist,
         "is_selected": is_selected,

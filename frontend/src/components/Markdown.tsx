@@ -9,7 +9,16 @@ const rehypePlugins = [rehypeKatex];
 
 /** 兼容中文写作习惯：行首 # 后不加空格也视为标题（CommonMark 原本要求 # 后必须有空格） */
 function normalizeMarkdown(text: string): string {
-  return text.replace(/^(#{1,6})(?=[^\s#])/gm, "$1 ");
+  let fence = "";
+  return text.split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = "";
+      return line;
+    }
+    return fence ? line : line.replace(/^(#{1,6})(?=[^\s#])/, "$1 ");
+  }).join("\n");
 }
 
 /** 块级 Markdown 渲染（段落、列表、公式块等），用于正文段落与全文渲染。 */

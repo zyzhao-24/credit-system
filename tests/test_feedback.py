@@ -52,7 +52,7 @@ def test_bug_feedback_single_pending_and_editable(
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     student = login("1001", "pass123", "student")
-    admin = login("admin", "adminpass", "admin")
+    admin = login("system", "adminpass", "admin")
 
     assert _submit_bug(client, student)["success"] is True
     # 已有待处理 BUG 帖时不能再发新帖
@@ -90,7 +90,7 @@ def test_bug_feedback_single_pending_and_editable(
     # 学生端看到处理结果
     mine = client.get("/api/student/feedback", headers={"Authorization": student}).get_json()
     done = next(f for f in mine["feedbacks"] if f["status"] == "resolved")
-    assert done["reply"] == "已修复，请重试" and done["handled_by"] == "admin"
+    assert done["reply"] == "已修复，请重试" and done["handled_by"] == "system"
 
 
 def test_withdraw_own_pending_feedback(app, database, seed_legacy_payload, minimal_payload, login):
@@ -118,6 +118,36 @@ def test_withdraw_own_pending_feedback(app, database, seed_legacy_payload, minim
     assert not client.delete(f"{url}/{bug}", headers=headers).json["success"]
 
 
+def test_editor_feedback_scope(app, database, seed_legacy_payload, minimal_payload, login):
+    seed_legacy_payload(minimal_payload)
+    client = app.test_client()
+    system = login("system", "adminpass", "admin")
+    editor = login("admin", "adminpass", "admin")
+    student = login("1001", "pass123", "student")
+    h = {"Authorization": editor}
+    assert client.post("/api/admin/feedback/missing_open", headers=h, json={"open":True}).status_code == 403
+    assert _set_missing_open(client, system)["success"]
+    assert _submit_bug(client, student)["success"]
+    assert _submit_missing(client, student, activity_name="测试活动")["success"]
+    assert _submit_missing(client, student, activity_name="未绑定活动")["success"]
+    visible = client.get("/api/admin/feedback", headers=h).json["feedbacks"]
+    assert len(visible) == 1 and visible[0]["activity_name"] == "测试活动"
+    fid = visible[0]["feedback_id"]
+    for feedback in client.get("/api/admin/feedback", headers={"Authorization":system}).json["feedbacks"]:
+        if feedback["feedback_id"] != fid:
+            for action in ("reject", "record", "reopen", "reply"):
+                assert client.post(f"/api/admin/feedback/{feedback['feedback_id']}/handle", headers=h,
+                                   json={"action":action, "reply":"处理"}).status_code == 403
+    url = f"/api/admin/feedback/{fid}/handle"
+    assert client.post(url, headers=h, json={"action":"record", "reply":"核定",
+                       "adjustment":{"activity_name":"未授权目标","record_name":"记录"}}).status_code == 403
+    assert client.post(url, headers=h, json={"action":"reject","reply":"已核对"}).json["success"]
+    database.session.get(Activity, "activity-1").allowed_editors = []
+    database.session.commit()
+    assert not client.get("/api/admin/feedback", headers=h).json["feedbacks"]
+    assert client.post(url, headers=h, json={"action":"reopen"}).status_code == 403
+
+
 def test_missing_record_application_flow(
     app, database, seed_legacy_payload, minimal_payload, login
 ):
@@ -125,7 +155,7 @@ def test_missing_record_application_flow(
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     student = login("1001", "pass123", "student")
-    admin = login("admin", "adminpass", "admin")
+    admin = login("system", "adminpass", "admin")
     assert _set_missing_open(client, admin)["success"] is True
 
     # 字段校验：活动名/学分/类别必填；记录仅在活动存在时可从中选择
@@ -251,7 +281,7 @@ def test_missing_gate(app, database, seed_legacy_payload, minimal_payload, login
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     student = login("1001", "pass123", "student")
-    admin = login("admin", "adminpass", "admin")
+    admin = login("system", "adminpass", "admin")
 
     # 默认关闭：漏录被拒，BUG 反馈常驻可提交
     rejected = _submit_missing(client, student)
@@ -281,7 +311,7 @@ def test_record_auto_create_append_dedupe(app, database, seed_legacy_payload, mi
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     student = login("1001", "pass123", "student")
-    admin = login("admin", "adminpass", "admin")
+    admin = login("system", "adminpass", "admin")
     assert _set_missing_open(client, admin)["success"] is True
 
     # 活动与记录都不存在：上报时不填记录，核定记录时自动创建活动与记录
@@ -310,7 +340,7 @@ def test_record_auto_create_append_dedupe(app, database, seed_legacy_payload, mi
 
     with app.app_context():
         activity = Activity.query.filter_by(name="全新活动XYZ").first()
-        assert activity is not None and activity.created_by == "admin"
+        assert activity is not None and activity.created_by == "system"
         record = activity.records[0]
         assert record.record_name == "决赛"
         assert record.categories == ["文体活动", "学业发展"]
@@ -457,7 +487,7 @@ def test_submit_category_validation_and_reopen_guards(
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     student = login("1001", "pass123", "student")
-    admin = login("admin", "adminpass", "admin")
+    admin = login("system", "adminpass", "admin")
     assert _set_missing_open(client, admin)["success"] is True
 
     # 不存在的类别、纯空白类别都被拒绝

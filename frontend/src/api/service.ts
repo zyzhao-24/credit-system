@@ -2,6 +2,7 @@ import { api } from "./client";
 import type {
   AdminAccount,
   AdminActivity,
+  ActivitySlot,
   AdminCategory,
   AdminOtpBundle,
   AdminQuestionnaire,
@@ -270,12 +271,11 @@ export async function deleteStudent(studentId: string): Promise<BasicResponse> {
   return data;
 }
 
-export async function batchImportStudents(csvData: string, file?: File): Promise<BatchImportResult> {
-  const body = file ? new FormData() : { csv_data: csvData };
-  if (body instanceof FormData && file) body.append("file", file);
-  const { data } = await api.post<BatchImportResult>("/api/admin/students/batch", body,
-    { timeout: 180_000 });
-  return data;
+export async function uploadBatchTsv(path: string, file: File, selectedIds?: string[]): Promise<BatchImportResult> {
+  const form = new FormData();
+  form.append("file", file);
+  if (selectedIds) form.append("student_ids", JSON.stringify(selectedIds));
+  return (await api.post<BatchImportResult>(path, form, {timeout:180_000})).data;
 }
 
 export async function changeStudentPasswordByAdmin(
@@ -454,6 +454,7 @@ export async function getAdminActivities(): Promise<{
 }
 
 export async function createActivity(payload: {
+  sessions?: ActivitySlot[];
   name: string;
   department: string;
 }): Promise<BasicResponse> {
@@ -462,6 +463,7 @@ export async function createActivity(payload: {
 }
 
 export async function updateActivity(payload: {
+  sessions?: ActivitySlot[];
   activity_id: string;
   department?: string;
   allowed_editors?: string[];
@@ -547,26 +549,6 @@ export async function deleteEntry(payload: {
   student_id?: string;
 }): Promise<BasicResponse> {
   const { data } = await api.delete<BasicResponse>("/api/admin/entries", { data: payload });
-  return data;
-}
-
-export async function batchAddEntries(payload: {
-  record_id: string;
-  entries_text: string;
-  categories: string[];
-  default_credits: number;
-}): Promise<BatchImportResult> {
-  const { data } = await api.post<BatchImportResult>("/api/admin/entries/batch", payload);
-  return data;
-}
-
-export async function batchUpdateEntries(payload: {
-  record_id: string;
-  student_ids: string[];
-  credits: number | null;
-  categories: string[] | null;
-}): Promise<BasicResponse & { updated?: number }> {
-  const { data } = await api.post("/api/admin/entries/batch_update", payload);
   return data;
 }
 
@@ -664,12 +646,6 @@ export async function cancelAdminRegistration(id: string): Promise<BasicResponse
   return (await api.post<BasicResponse>(`/api/admin/questionnaire/response/${id}/cancel`)).data;
 }
 
-export async function batchRegistrations(id: string, rows: {
-  student_id: string; submit_time?: string; custom_answers?: CustomAnswers; category_preferences?: string[];
-}[]): Promise<BasicResponse> {
-  return (await api.post<BasicResponse>(`/api/admin/questionnaire/${id}/registrations/batch`, {rows})).data;
-}
-
 export async function updateResponse(
   responseId: string,
   payload: { phone: string; wechat: string; category_preferences: string[]; session_choices?: string[] },
@@ -688,16 +664,16 @@ export async function deleteResponse(responseId: string): Promise<BasicResponse>
 
 // ========== 管理端：现场签到 ==========
 
-export async function openCheckin(questionnaireId: string): Promise<BasicResponse> {
+export async function openCheckin(questionnaireId: string, session?: string): Promise<BasicResponse> {
   const { data } = await api.post<BasicResponse>(
-    `/api/admin/questionnaire/${questionnaireId}/checkin/open`,
+    `/api/admin/questionnaire/${questionnaireId}/checkin/open`, { session },
   );
   return data;
 }
 
-export async function closeCheckin(questionnaireId: string): Promise<BasicResponse> {
+export async function closeCheckin(questionnaireId: string, session?: string): Promise<BasicResponse> {
   const { data } = await api.post<BasicResponse>(
-    `/api/admin/questionnaire/${questionnaireId}/checkin/close`,
+    `/api/admin/questionnaire/${questionnaireId}/checkin/close`, { session },
   );
   return data;
 }

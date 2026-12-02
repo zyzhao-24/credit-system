@@ -139,6 +139,7 @@ export type BodyField =
   | "wechat"
   | "activity_name"
   | "record_name"
+  | "session"
   | "category";
 
 export type BodyPart =
@@ -164,7 +165,8 @@ export interface TemplateSnapshot {
 }
 
 export interface AvailableQuestionnaire {
-  sessions: {name: string; assigned: number; capacity: number}[];
+  sessions: RegistrationSlot[];
+  allocation_failed?: boolean;
   allocation_pending?: boolean;
   needs_session_choices?: boolean;
   questionnaire_id: string;
@@ -191,6 +193,11 @@ export interface AvailableQuestionnaire {
 export interface MyRegistration {
   category_preferences: string[];
   assigned_session: string;
+  allocation_failed: boolean;
+  assigned_session_id: string;
+  assigned_session_time: string;
+  session_choice_names: string[];
+  session_choices: string[];
   allocation_pending: boolean;
   needs_session_choices: boolean;
   registration_open: boolean;
@@ -257,7 +264,27 @@ export interface OtpBindChallenge extends AdminOtpBundle {
   ticket: string;
 }
 
+export interface ActivitySlot {
+  id: string;
+  name: string;
+  time: string;
+  record_id: string;
+  capacity: number;
+}
+
+export interface RegistrationSlot extends ActivitySlot {
+  assigned: number;
+  checkin_open: boolean;
+  categories: string[];
+  record_name: string;
+}
+
+export interface ActivitySessionConfig {
+  slots: ActivitySlot[];
+}
+
 export interface AdminActivity {
+  sessions: ActivitySlot[];
   activity_id: string;
   name: string;
   categories: string[];
@@ -340,7 +367,7 @@ export interface AllStudentCredits {
 }
 
 export interface AdminQuestionnaireTemplate {
-  sessions: {name: string; assigned: number; capacity: number}[];
+  sessions: RegistrationSlot[];
   allocation_due?: string;
   registration_state: "open" | "closed" | "ended" | "scheduled";
   questionnaire_id: string;
@@ -374,7 +401,7 @@ export interface AdminQuestionnaireTemplate {
 export interface CheckedInMissingStudent {
   student_id: string;
   student_name: string;
-  intended_category: string;
+  categories: string[];
   checked_in_at: string;
 }
 
@@ -437,6 +464,11 @@ export type AdminQuestionnaire = AdminQuestionnaireTemplate;
 export interface AdminResponse {
   category_preferences: string[];
   assigned_session: string;
+  allocation_failed: boolean;
+  assigned_session_id: string;
+  assigned_session_time: string;
+  session_choice_names: string[];
+  session_choices: string[];
   allocation_pending: boolean;
   needs_session_choices: boolean;
   response_id: string;

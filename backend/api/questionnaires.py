@@ -30,7 +30,7 @@ from backend.services.questionnaires import (
     validate_answers,
 )
 from backend.services.students import registration_profile_complete
-from backend.services.session_allocation import changed, prepare_write, session_counts, settle_for_read
+from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, registered_elsewhere, prepare_write, session_counts, settle_for_read
 from backend.services.ranking import (
     active_rank_map,
     format_datetime,
@@ -71,7 +71,7 @@ def available_questionnaires():
         rank = ranks.get(mine.response_id, 0) if ranks is not None else 0
         my_status = response_status(mine, template, ranks=ranks) if mine else {}
         record = bound_record(template)
-        categories = list(record.categories) if record else []
+        categories = record_categories(template)
         result.append(
             {
                 "questionnaire_id": template.questionnaire_id,
@@ -90,6 +90,7 @@ def available_questionnaires():
                 "my_rank": rank,
                 "is_waitlist": my_status.get("is_waitlist", False),
                 "allocation_pending": my_status.get("allocation_pending", False),
+                "allocation_failed": my_status.get("allocation_failed", False),
                 "needs_session_choices": my_status.get("needs_session_choices", False),
                 "has_category_question": len(categories) >= 2,
                 "custom_questions": template.custom_questions or [],
@@ -122,7 +123,7 @@ def my_registrations():
                 "activity_name": _activity_name(template.activity_id),
                 "max_participants": template.max_participants,
                 # 签到是否开启（学生据此显示签到入口）
-                "checkin_open": bool(getattr(template, "checkin_open", False)),
+                "checkin_open": checkin_enabled(template, response),
             }
         )
         registrations.append(payload)
@@ -153,7 +154,10 @@ def submit_questionnaire():
     if not registration_profile_complete(student):
         return _error("请先补全注册问卷的手机号和微信号", profile_required=True)
     # 意向类别由绑定记录解析：单类别自动归入，多类别缺省为"无"
-    intended_category, preferences, category_error = category_order(template, data)
+    session_choices, error = ranked_sessions(template, data)
+    if error:
+        return _error(error)
+    intended_category, preferences, category_error = category_order(template, data, session_choices)
     if category_error:
         return _error(category_error)
     answer_error = validate_answers(template.custom_questions or [], custom_answers)
@@ -164,6 +168,8 @@ def submit_questionnaire():
         questionnaire_id=questionnaire_id,
         student_id=student_id,
     ).first()
+    if registered_elsewhere(template, student_id):
+        return _error("您已通过其他问卷报名本活动")
     if existing and existing.status == "active":
         return _error("您已报名此问卷")
 
@@ -199,12 +205,13 @@ def submit_questionnaire():
                 status="active",
             )
             db.session.add(target)
+        target.session_choices = session_choices
         target.category_preferences = preferences
         db.session.flush()
         changed(template, now)
         # 签到开启期间的新报名（含取消后重报）：名额内自动补发一次性签到码；
         # 候补默认不发码，需要时由管理员逐人生成
-        if getattr(template, "checkin_open", False) and not target.checked_in_at:
+        if checkin_enabled(template, target) and not target.checked_in_at:
             if response_status(target, template)["is_selected"]:
                 target.checkin_code = generate_checkin_code(template.questionnaire_id)
         db.session.commit()
@@ -236,7 +243,10 @@ def update_questionnaire_response(response_id: str):
     state = registration_state(template, now)
     if state != "open":
         return _error(WINDOW_ERRORS[state])
-    intended_category, preferences, category_error = category_order(template, data)
+    session_choices, error = ranked_sessions(template, data)
+    if error:
+        return _error(error)
+    intended_category, preferences, category_error = category_order(template, data, session_choices)
     if category_error:
         return _error(category_error)
     answer_error = validate_answers(template.custom_questions or [], custom_answers)
@@ -245,10 +255,13 @@ def update_questionnaire_response(response_id: str):
     db.session.refresh(response)
     if response.status != "active":
         return _error("已取消的报名无法修改")
+    if response.checked_in_at and session_choices != response.session_choices:
+        return _error("已签到，请联系管理员取消签到后再修改场次")
     response.template_snapshot = template_snapshot(template)
     response.template_version = template.version
     response.intended_category = intended_category
     response.custom_answers = custom_answers
+    response.session_choices = session_choices
     response.category_preferences = preferences
     changed(template, now)
     db.session.commit()
@@ -291,7 +304,8 @@ def checkin(questionnaire_id: str):
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
         return _error("问卷不存在")
-    if not getattr(template, "checkin_open", False):
+    prepare_write(template)
+    if not template.checkin_open:
         return _error("签到未开启")
 
     response = QuestionnaireResponse.query.filter_by(
@@ -299,6 +313,8 @@ def checkin(questionnaire_id: str):
     ).first()
     if response is None:
         return _error("您尚未报名该活动")
+    if not checkin_enabled(template, response):
+        return _error("本人的分配场次未开放签到")
     if getattr(response, "absent", False):
         return _error("您已被标记为缺席，如有疑问请联系管理员")
     if response.checked_in_at:

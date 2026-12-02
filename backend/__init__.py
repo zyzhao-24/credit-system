@@ -42,6 +42,7 @@ def _ensure_schema(app: Flask) -> None:
         if not db.engine.url.get_backend_name() == "sqlite":
             return
         additions = {
+            "activities": ["sessions JSON"],
             "students": [
                 "totp_secret_encrypted TEXT NOT NULL DEFAULT ''",
                 "phone VARCHAR(20) NOT NULL DEFAULT ''",
@@ -58,6 +59,7 @@ def _ensure_schema(app: Flask) -> None:
             ],
             # 提交时保存问卷快照 + 版本号，模板修改不影响历史提交
             "questionnaire_responses": [
+                "session_choices TEXT NOT NULL DEFAULT '[]'",
                 "assigned_session TEXT NOT NULL DEFAULT ''",
                 "category_preferences JSON NOT NULL DEFAULT '[]'",
                 "template_snapshot JSON",
@@ -69,6 +71,7 @@ def _ensure_schema(app: Flask) -> None:
                 "checkin_code VARCHAR(16) NOT NULL DEFAULT ''",
             ],
             "activity_questionnaires": [
+                "archived_session_config JSON", "open_sessions JSON",
                 "sessions_locked BOOLEAN NOT NULL DEFAULT 0",
                 "allocation_due DATETIME",
                 "version INTEGER NOT NULL DEFAULT 1",
@@ -82,6 +85,7 @@ def _ensure_schema(app: Flask) -> None:
             ],
             # 活动漏录反馈的结构化字段与结案信息
             "feedbacks": [
+                "activity_id VARCHAR(36) NOT NULL DEFAULT ''",
                 "activity_name VARCHAR(200) NOT NULL DEFAULT ''",
                 "record_name VARCHAR(200) NOT NULL DEFAULT ''",
                 "credits FLOAT NOT NULL DEFAULT 0",
@@ -106,6 +110,17 @@ def _ensure_schema(app: Flask) -> None:
                         connection.exec_driver_sql(
                             f"ALTER TABLE {table} ADD COLUMN {column_def}"
                         )
+                if table == "feedbacks" and "activity_id" not in existing:
+                    # Only bind historical reports with an exact ID/name match
+                    # recorded at submission. Free-text reports stay system-only.
+                    connection.exec_driver_sql("""
+                        UPDATE feedbacks SET activity_id = COALESCE((
+                          SELECT min(a.activity_id) FROM json_each(feedbacks.match_hint) h
+                          JOIN activities a ON a.activity_id = json_extract(h.value,'$.activity_id')
+                          WHERE json_extract(h.value,'$.name') = feedbacks.activity_name
+                          HAVING count(*) = 1
+                        ), '') WHERE type = 'missing' AND json_valid(match_hint)
+                    """)
             # 学分类别已从活动级下沉到记录级：把旧 activity_categories 的归属
             # 复制到该活动下的每条记录（保持原有顺序），然后删除旧表
             tables = {
@@ -157,6 +172,9 @@ def _ensure_schema(app: Flask) -> None:
                 WHERE status = 'active' AND activity_id != ''
                 """
             )
+
+        from backend.services.session_allocation import migrate_legacy_sessions
+        migrate_legacy_sessions()
 
 
 def _ensure_system_admin(app: Flask) -> None:
