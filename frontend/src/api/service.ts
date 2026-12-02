@@ -228,16 +228,21 @@ export async function cancelQuestionnaire(responseId: string): Promise<BasicResp
   return data;
 }
 
-/** 学生现场签到（签到码来自管理员展示/扫码链接） */
+/** 学生用本场大屏公开码签到。 */
 export async function checkinQuestionnaire(
   questionnaireId: string,
-  code: string,
+  token: string,
 ): Promise<BasicResponse & { checkin_state?: "valid" | "pending" | null }> {
   const { data } = await api.post<BasicResponse & { checkin_state?: "valid" | "pending" | null }>(
     `/api/student/questionnaire/${questionnaireId}/checkin`,
-    { code },
+    { token },
   );
   return data;
+}
+
+export async function getPersonalTicket(id: string) {
+  return (await api.post<BasicResponse & {token?: string; already_checked_in?: boolean}>(
+    `/api/student/questionnaire/${id}/checkin/personal`)).data;
 }
 
 // ========== 管理端：学生 ==========
@@ -674,24 +679,35 @@ export async function closeCheckin(questionnaireId: string, session?: string): P
   return data;
 }
 
-export async function confirmCheckin(responseId: string): Promise<BasicResponse> {
+export async function confirmCheckin(responseId: string, session: string): Promise<BasicResponse> {
   const { data } = await api.post<BasicResponse>(
-    `/api/admin/questionnaire/response/${responseId}/checkin/confirm`,
+    `/api/admin/questionnaire/response/${responseId}/checkin/confirm`, {session},
   );
   return data;
 }
 
-/** 为单个报名者手动生成一次性签到码（候补默认不分配，由管理员逐人生成） */
-export async function generateCheckinCode(
-  responseId: string,
-): Promise<BasicResponse & { checkin_code?: string }> {
-  const { data } = await api.post<BasicResponse & { checkin_code?: string }>(
-    `/api/admin/questionnaire/response/${responseId}/checkin/code`,
-  );
-  return data;
+export async function togglePublicCheckin(id: string, session: string, enabled: boolean) {
+  return (await api.post<BasicResponse>(`/api/admin/questionnaire/${id}/checkin/public`, {session, enabled})).data;
 }
 
-/** 取消学生的签到（签到开启时会补发新的一次性码，学生可重新签到） */
+export async function getPublicTicket(id: string, session: string, signal: AbortSignal) {
+  return (await api.get<BasicResponse & {token:string; issued_at:number; expires_at:number; server_time:number}>(
+    `/api/admin/questionnaire/${id}/checkin/public`, {params:{session}, signal, timeout:2500})).data;
+}
+
+export interface ScannedStudent {
+  student_id: string;
+  student_name: string;
+  checked_in_at: string;
+  checkin_method: string;
+}
+
+export async function verifyPersonalTicket(id: string, session: string, token: string, confirm: boolean) {
+  return (await api.post<BasicResponse & ScannedStudent>(`/api/admin/questionnaire/${id}/checkin/personal`,
+    {session, token, confirm})).data;
+}
+
+/** 取消签到后学生可在开场期间重新签到。 */
 export async function cancelCheckin(responseId: string): Promise<BasicResponse> {
   const { data } = await api.post<BasicResponse>(
     `/api/admin/questionnaire/response/${responseId}/checkin/cancel`,

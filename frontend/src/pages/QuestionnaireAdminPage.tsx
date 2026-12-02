@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { FileDown } from "lucide-react";
-import QRCode from "react-qr-code";
+import { AttendanceInfo, PublicDisplay, StaffScan } from "@/components/AttendanceCodes";
 import { downloadFile, errorMessage } from "@/api/client";
 import {
   cancelCheckin,
@@ -10,7 +10,7 @@ import {
   confirmCheckin,
   deleteQuestionnaireTemplate,
   deleteResponse,
-  generateCheckinCode,
+  togglePublicCheckin,
   getAllQuestionnaires,
   getQuestionnaireResponses,
   openCheckin,
@@ -210,12 +210,15 @@ function TemplateDetailView({
   const [editTarget, setEditTarget] = useState<AdminResponse | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminResponse | null>(null);
   const [checkinBusy, setCheckinBusy] = useState(false);
-  // 逐人签到二维码弹窗的目标（签到码仅管理端可见，现场出示给本人扫）
-  const [qrTarget, setQrTarget] = useState<AdminResponse | null>(null);
+  const [attendanceView,setAttendanceView] = useState<"display"|"scan"|null>(null);
+  const [manual,setManual] = useState<AdminResponse|null>(null);
 
+  const rosterSequence = useRef(0);
   const loadResponses = useCallback(() => {
+    const generation = ++rosterSequence.current;
     getQuestionnaireResponses(template.questionnaire_id)
       .then((data) => {
+        if (generation !== rosterSequence.current) return;
         if (data.success) setResponses(data.responses);
         else toast.error(data.message || "加载填写记录失败");
       })
@@ -224,11 +227,18 @@ function TemplateDetailView({
 
   useEffect(loadResponses, [loadResponses, template.registration_state, template.checkin_open, template.allocation_due]);
 
+  useEffect(() => {
+    if (!template.checkin_open) return;
+    const timer = window.setInterval(() => {if (!document.hidden) loadResponses();},5000);
+    return () => window.clearInterval(timer);
+  },[template.checkin_open,loadResponses]);
   const [scope, setScope] = useState(template.sessions[0]?.id ?? "");
   const [onlyThisSession, setOnlyThisSession] = useState(false);
   const session = template.sessions.find(s => s.id === scope) ?? template.sessions[0];
   const scopeOpen = session ? session.checkin_open : template.checkin_open;
-  const eligible = (row: AdminResponse) => !template.sessions.length || (row.is_selected && !!template.sessions.find(s => s.id === row.assigned_session_id)?.checkin_open);
+  const eligible = (row: AdminResponse) => scopeOpen && row.is_selected && row.assigned_session_id === session?.id;
+  const roster = responses?.filter(r => r.status==="active" && r.is_selected && r.assigned_session_id===session?.id) ?? [];
+  const present = roster.filter(r => r.checked_in_at).length;
   const toggleCheckin = async () => {
     setCheckinBusy(true);
     try {
@@ -265,7 +275,7 @@ function TemplateDetailView({
 
   const confirmResponseCheckin = async (response: AdminResponse) => {
     try {
-      const result = await confirmCheckin(response.response_id);
+      const result = await confirmCheckin(response.response_id, session.id);
       if (result.success) {
         toast.success(result.message || "已确认");
         loadResponses();
@@ -291,18 +301,13 @@ function TemplateDetailView({
     }
   };
 
-  const generateCodeFor = async (response: AdminResponse) => {
+  const changePublic = async () => {
+    if (!session) return;
+    setCheckinBusy(true);
     try {
-      const result = await generateCheckinCode(response.response_id);
-      if (result.success) {
-        toast.success(`${response.student_name} 的签到码：${result.checkin_code}`);
-        loadResponses();
-      } else {
-        toast.error(result.message || "生成失败");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error, "生成失败"));
-    }
+      const r=await togglePublicCheckin(template.questionnaire_id,session.id,!session.public_checkin);
+      if(r.success) {toast.success(r.message);onChanged();} else toast.error(r.message);
+    } catch(e) {toast.error(errorMessage(e,"更新失败"));} finally {setCheckinBusy(false);}
   };
 
   const keyword = responseSearch.trim().toLowerCase();
@@ -386,11 +391,10 @@ function TemplateDetailView({
         </span>
       </Card>
 
-      {/* 现场签到：每位报名者独立的一次性签到码，在下方"签到码"列展示 */}
       <Card className="mb-3 p-3">
         <div className="flex flex-wrap items-center gap-3">
           <strong className="text-sm">现场签到</strong>
-          {session && <><select aria-label="签到场次" value={session.id} onChange={e => {setScope(e.target.value); setOnlyThisSession(true);}}>
+          {session && <><select aria-label="签到场次" value={session.id} onChange={e => {setAttendanceView(null);setScope(e.target.value); setOnlyThisSession(true);}}>
             {template.sessions.map(s => <option key={s.id} value={s.id}>{slotLabel(s)}</option>)}
           </select><label><input type="checkbox" checked={onlyThisSession} onChange={e => setOnlyThisSession(e.target.checked)}/> 仅看本场名单</label></>}
           {scopeOpen ? (
@@ -408,9 +412,12 @@ function TemplateDetailView({
               </Button>
             </>
           )}
-          <span className="text-xs text-[#999]">
-            开启后仅已分配到该场的学生可签到。
-          </span>
+          {scopeOpen && session && <>
+            <Button size="sm" variant="secondary" disabled={checkinBusy} onClick={changePublic}>{session.public_checkin ? "停用公开码" : "启用公开码"}</Button>
+            {session.public_checkin && <Button size="sm" onClick={() => setAttendanceView("display")}>展示大屏公开码</Button>}
+            <Button size="sm" onClick={() => setAttendanceView("scan")}>扫描学生个人码</Button>
+          </>}
+          {responses && <p className="text-sm">本场已录取 {roster.length} 人 · 已签到 {present} 人 · 未签到 {roster.length-present} 人</p>}
         </div>
       </Card>
 
@@ -443,9 +450,7 @@ function TemplateDetailView({
               <TableHead className="text-center w-16">版本</TableHead>
               <TableHead className="text-center">状态</TableHead>
               <TableHead className="text-center">签到</TableHead>
-              {template.checkin_open ? (
-                <TableHead className="text-center">签到码</TableHead>
-              ) : null}
+              <TableHead>签到来源</TableHead>
               <TableHead className="text-center">操作</TableHead>
             </TableRow>
           </TableHeader>
@@ -486,36 +491,7 @@ function TemplateDetailView({
                       checkedInAt={response.checked_in_at}
                     />
                   </TableCell>
-                  {template.checkin_open ? (
-                    <TableCell className="text-center">
-                      {response.checkin_code ? (
-                        <span className="inline-flex items-center gap-1">
-                          <span className="font-mono font-bold tracking-[0.2em]">
-                            {response.checkin_code}
-                          </span>
-                          <button
-                            type="button"
-                            className="text-[#999] hover:text-primary"
-                            title="出示该学生的签到二维码"
-                            onClick={() => setQrTarget(response)}
-                          >
-                            ▣
-                          </button>
-                        </span>
-                      ) : eligible(response) && response.status === "active" && !response.checked_in_at ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          title="为该学生手动生成一次性签到码（候补默认不分配）"
-                          onClick={() => generateCodeFor(response)}
-                        >
-                          生成
-                        </Button>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">-</span>
-                      )}
-                    </TableCell>
-                  ) : null}
+                  <TableCell><AttendanceInfo method={response.checkin_method} at={response.checked_in_at} operator={response.checkin_operator}/></TableCell>
                   <TableCell className="text-center">
                     <div className="flex justify-center gap-1.5">
                       <Button size="sm" variant="secondary" onClick={() => setDetailTarget(response)}>
@@ -524,12 +500,12 @@ function TemplateDetailView({
                       <Button size="sm" variant="secondary" onClick={() => setEditTarget(response)}>
                         编辑
                       </Button>
-                      {response.status === "active" && response.checkin_state === "pending" ? (
+                      {eligible(response) && response.status === "active" && response.checkin_state === "pending" ? (
                         <Button
                           size="sm"
                           variant="success"
                           title="确认该候补学生的签到"
-                          onClick={() => confirmResponseCheckin(response)}
+                          onClick={() => setManual(response)}
                         >
                           确认签到
                         </Button>
@@ -539,9 +515,9 @@ function TemplateDetailView({
                           size="sm"
                           variant="success"
                           title="管理员现场确认，直接标记该学生已签到（无需签到码）"
-                          onClick={() => confirmResponseCheckin(response)}
+                          onClick={() => setManual(response)}
                         >
-                          标记签到
+                          手动签到
                         </Button>
                       ) : null}
                       {response.status === "active" && response.checked_in_at ? (
@@ -648,30 +624,13 @@ function TemplateDetailView({
           }
         }}
       />
-      {/* 逐人签到二维码：现场出示给该学生扫，链接自动带入其一次性签到码 */}
-      <Dialog open={qrTarget !== null} onOpenChange={(open) => !open && setQrTarget(null)}>
-        {qrTarget ? (
-          <DialogContent
-            title={`签到二维码 - ${qrTarget.student_name}（${qrTarget.student_id}）`}
-            className="max-w-xs"
-          >
-            <div className="flex flex-col items-center gap-3 py-2">
-              <div className="rounded-md border border-[#e0e0e0] bg-white p-3">
-                <QRCode
-                  value={`${window.location.origin}/student/activities?checkin=${qrTarget.questionnaire_id}&code=${qrTarget.checkin_code}`}
-                  size={200}
-                />
-              </div>
-              <span className="font-mono text-2xl font-bold tracking-[0.3em] text-primary">
-                {qrTarget.checkin_code}
-              </span>
-              <p className="text-center text-xs text-[#999]">
-                请仅出示给本人扫码；该码签到成功后立即作废
-              </p>
-            </div>
-          </DialogContent>
-        ) : null}
-      </Dialog>
+      <ConfirmDialog title="手动签到" danger={false} open={!!manual} onOpenChange={open => !open && setManual(null)}
+        message={`确认 ${manual?.student_name}（${manual?.student_id}）已到场？场次：${session ? slotLabel(session) : ""}`}
+        onConfirm={async () => {if(manual) await confirmResponseCheckin(manual);setManual(null);}}/>
+      {scopeOpen && session && attendanceView==="scan" && <StaffScan id={template.questionnaire_id} slot={session.id}
+        title={`核验个人码 · ${template.title} · ${slotLabel(session)}`} onClose={() => setAttendanceView(null)} onSaved={loadResponses}/>}
+      {scopeOpen && session?.public_checkin && attendanceView==="display" && <PublicDisplay id={template.questionnaire_id} slot={session.id}
+        title={`公开签到 · ${template.title} · ${slotLabel(session)}`} onClose={() => setAttendanceView(null)}/>}
     </section>
   );
 }

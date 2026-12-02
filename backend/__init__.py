@@ -59,6 +59,8 @@ def _ensure_schema(app: Flask) -> None:
             ],
             # 提交时保存问卷快照 + 版本号，模板修改不影响历史提交
             "questionnaire_responses": [
+                "checkin_method VARCHAR(16) NOT NULL DEFAULT ''",
+                "checkin_operator VARCHAR(100) NOT NULL DEFAULT ''",
                 "session_choices TEXT NOT NULL DEFAULT '[]'",
                 "assigned_session TEXT NOT NULL DEFAULT ''",
                 "category_preferences JSON NOT NULL DEFAULT '[]'",
@@ -71,6 +73,7 @@ def _ensure_schema(app: Flask) -> None:
                 "checkin_code VARCHAR(16) NOT NULL DEFAULT ''",
             ],
             "activity_questionnaires": [
+                "checkin_rounds JSON",
                 "sessions JSON", "archived_session_config JSON", "open_sessions JSON",
                 "sessions_locked BOOLEAN NOT NULL DEFAULT 0",
                 "allocation_due DATETIME",
@@ -175,6 +178,8 @@ def _ensure_schema(app: Flask) -> None:
 
         from backend.services.session_allocation import migrate_legacy_sessions
         migrate_legacy_sessions()
+        from backend.services.checkin import migrate_open_rounds
+        migrate_open_rounds()
 
 
 def _ensure_system_admin(app: Flask) -> None:

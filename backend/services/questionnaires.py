@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -495,56 +494,9 @@ def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -
 # ========== 现场签到 ==========
 
 
-def _unused_code(used: set[str]) -> str:
-    while True:
-        code = f"{secrets.randbelow(900000) + 100000}"
-        if code not in used:
-            used.add(code)
-            return code
-
-
-def generate_checkin_code(questionnaire_id: str) -> str:
-    """生成该问卷内唯一的 6 位一次性签到码（每位报名者独立）。"""
-    existing = {
-        code
-        for (code,) in db.session.query(QuestionnaireResponse.checkin_code)
-        .filter_by(questionnaire_id=questionnaire_id)
-        .all()
-        if code
-    }
-    return _unused_code(existing)
-
-
-def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
-    """开启签到时为名额内（成功）且未签到的报名分配独立签到码；返回新分配的数量。
-
-    候补默认不分配签到码，需要时由管理员逐人手动生成。
-    """
-    from backend.services.ranking import active_rank_map
-    from backend.services.session_allocation import checkin_enabled, session_config
-
-    sessions = session_config(template)
-    assigned = 0
-    ranks = active_rank_map(template.questionnaire_id)
-    responses = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id).all()
-    used = {response.checkin_code for response in responses if response.checkin_code}
-    for response in responses:
-        rank = ranks.get(response.response_id)
-        if not rank or response.checked_in_at or response.checkin_code:
-            continue
-        if sessions and not checkin_enabled(template, response):
-            continue
-        if template.max_participants > 0 and not sessions and rank > template.max_participants:
-            continue
-        response.checkin_code = _unused_code(used)
-        assigned += 1
-    return assigned
-
-
 def clear_checkin_codes(questionnaire_id: str, slot=None) -> None:
     """关闭签到时作废该问卷的全部签到码。"""
-    for response in QuestionnaireResponse.query.filter_by(
-        questionnaire_id=questionnaire_id
-    ).all():
-        if slot is None or response.assigned_session == slot:
-            response.checkin_code = ""
+    rows = QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id)
+    if slot is not None:
+        rows = rows.filter_by(assigned_session=slot)
+    rows.update({QuestionnaireResponse.checkin_code: ""}, synchronize_session="fetch")

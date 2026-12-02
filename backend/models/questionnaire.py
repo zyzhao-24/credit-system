@@ -49,12 +49,13 @@ class ActivityQuestionnaire(db.Model):
     body = db.Column(db.JSON, nullable=True)
     # 模板版本：仅题目实质变化时 +1，提交记录绑定提交时的版本
     version = db.Column(db.Integer, nullable=False, default=1)
-    # 现场签到：管理员开启后每位报名者分配独立的一次性签到码（见响应表），关闭后清空
+    # 现场签到总开关；open_sessions 和 checkin_rounds 区分场次和开场轮次。
     checkin_open = db.Column(db.Boolean, nullable=False, default=False)
     # 已废弃：早期版本的全问卷共享签到码，现为每人一码，此列仅留作历史兼容
     checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
     sessions = db.Column(db.JSON(none_as_null=True), nullable=True, default=_initial_sessions)
     archived_session_config = db.Column(db.JSON, nullable=True)
+    checkin_rounds = db.Column(db.JSON(none_as_null=True), nullable=True, default=dict)
     open_sessions = db.Column(db.JSON, nullable=True, default=list)
     sessions_locked = db.Column(db.Boolean, nullable=False, default=False)
     allocation_due = db.Column(db.DateTime, nullable=True)
@@ -100,9 +101,11 @@ class QuestionnaireResponse(db.Model):
     # 现场签到：候补签到为"待确认"（checkin_confirmed=False），管理员确认或
     # 候补因缺席转正后自动生效；缺席标记使该报名不再占用名额
     checked_in_at = db.Column(db.DateTime, nullable=True)
+    checkin_method = db.Column(db.String(16), nullable=False, default="")
+    checkin_operator = db.Column(db.String(100), nullable=False, default="")
     checkin_confirmed = db.Column(db.Boolean, nullable=False, default=False)
     absent = db.Column(db.Boolean, nullable=False, default=False)
-    # 每人独立的一次性签到码：开启签到时分配，签到成功或关闭签到后清空
+    # 个人凭证随机数（加密保存）：学生亮码时生成，签到、取消或换场时作废。
     checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
 
     questionnaire = db.relationship("ActivityQuestionnaire")

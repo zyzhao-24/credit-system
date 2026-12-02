@@ -200,7 +200,12 @@ export interface AvailableQuestionnaire extends StudentCapacity {
   body?: QuestionnaireBody;
 }
 
+export type CheckinMethod = "" | "legacy" | "public" | "personal" | "manual";
+
 export interface MyRegistration extends StudentCapacity {
+  public_checkin: boolean;
+  checkin_method: CheckinMethod;
+  checkin_operator: string;
   category_preferences: string[];
   assigned_session: string;
   allocation_failed: boolean;
@@ -282,6 +287,7 @@ export interface QuestionnaireSlot {
 }
 
 export interface RegistrationSlot extends QuestionnaireSlot {
+  public_checkin: boolean;
   assigned: number;
   checkin_open: boolean;
   categories: string[];
@@ -397,7 +403,7 @@ export interface AdminQuestionnaireTemplate {
   body?: QuestionnaireBody;
   /** 模板版本号：仅题目实质变化时 +1 */
   version: number;
-  /** 现场签到会话开关（每位报名者的一次性签到码在填写记录中展示） */
+  /** 至少一个问卷场次已开启签到。 */
   checkin_open: boolean;
 }
 
@@ -498,8 +504,10 @@ export interface AdminResponse {
   /** absent 缺席 / none 未签到 / pending 候补待确认 / valid 已签到 */
   checkin_state: "absent" | "none" | "pending" | "valid";
   absent: boolean;
-  /** 该报名的一次性签到码（签到开启且未签到时非空，仅管理端可见） */
-  checkin_code: string;
+  /** 本条报名所分配场次的签到开关。 */
+  slot_checkin_open: boolean;
+  checkin_method: CheckinMethod;
+  checkin_operator: string;
 }
 
 export interface BatchImportResult {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
-import QrScanner from "qr-scanner";
+import { AttendanceInfo, StudentAttendance } from "@/components/AttendanceCodes";
 import { errorMessage } from "@/api/client";
 import { useAuth } from "@/auth/auth-context";
 import {
@@ -23,7 +23,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnswerPanel } from "@/components/AnswerPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -44,10 +43,10 @@ interface FillState {
   existing?: MyRegistration;
 }
 
-/** 签到对话框目标：扫码链接可预填签到码 */
+/** 报名记录与学生选择的签到方式。 */
 interface CheckinState {
   registration: MyRegistration;
-  code: string;
+  mode: "public" | "personal";
 }
 
 /** 学生活动报名页：可报名问卷 + 我的报名。 */
@@ -63,41 +62,13 @@ export function ActivityRegistrationPage() {
   // 扫码链接只处理一次，处理后清掉地址栏参数
   const scanHandled = useRef(false);
 
-  // 扫码签到链接：?checkin=<问卷ID>&code=<签到码>，自动打开对应报名的签到框
-  // （在数据加载回调中处理，URL 参数视为一次性外部输入）
-  const handleScanParams = useCallback(
-    (regs: MyRegistration[]) => {
-      if (scanHandled.current) return;
-      const qid = searchParams.get("checkin");
-      if (!qid) return;
-      scanHandled.current = true;
-      const code = searchParams.get("code") ?? "";
-      setSearchParams({}, { replace: true });
-      const registration = regs.find(
-        (item) => item.questionnaire_id === qid && item.status === "active",
-      );
-      if (!registration) {
-        toast.error("没有找到对应的报名记录");
-        return;
-      }
-      setTab("mine");
-      if (!registration.checkin_open) {
-        toast.warning("该活动的签到尚未开启");
-        return;
-      }
-      if (registration.checkin_state !== "none") {
-        toast.info("您已签到，无需重复操作");
-        return;
-      }
-      setCheckin({ registration, code });
-    },
-    [searchParams, setSearchParams],
-  );
-
   const [refreshAt, setRefreshAt] = useState<number | null>(null);
+  const loadSequence = useRef(0);
   const loadData = useCallback(() => {
+    const generation = ++loadSequence.current;
     getAvailableQuestionnaires()
       .then((data) => {
+        if (generation !== loadSequence.current) return;
         if (data.success) {
           setAvailable(data.questionnaires);
           setRefreshAt(data.refresh_in_ms === null ? null : Date.now() + data.refresh_in_ms);
@@ -107,13 +78,25 @@ export function ActivityRegistrationPage() {
       .catch((error) => toast.error(errorMessage(error, "加载失败")));
     getMyRegistrations()
       .then((data) => {
+        if (generation !== loadSequence.current) return;
         if (data.success) {
           setRegistrations(data.registrations);
-          handleScanParams(data.registrations);
         }
       })
       .catch((error) => toast.error(errorMessage(error, "加载失败")));
-  }, [handleScanParams]);
+  }, []);
+  useEffect(() => {
+    const id = searchParams.get("checkin");
+    if (!id || scanHandled.current) return;
+    scanHandled.current = true;
+    const token = new URLSearchParams(window.location.hash.slice(1)).get("public");
+    setSearchParams({}, {replace:true});
+    if (!token) {toast.error("请扫描本场大屏上的最新公开码"); return;}
+    checkinQuestionnaire(id,token).then(r => {
+      if (r.success) toast.success(r.message); else toast.error(r.message || "签到失败");
+      setTab("mine");loadData();
+    }).catch(e => toast.error(errorMessage(e,"签到失败")));
+  },[loadData,searchParams,setSearchParams]);
 
   useEffect(loadData, [loadData]);
   useWindowRefresh(refreshAt, loadData);
@@ -213,7 +196,7 @@ export function ActivityRegistrationPage() {
                 registration={registration}
                 onEdit={() => openEdit(registration)}
                 onCancel={() => setCancelTarget(registration)}
-                onCheckin={() => setCheckin({ registration, code: "" })}
+                onCheckin={mode => setCheckin({ registration, mode })}
               />
             ))
           )}
@@ -241,10 +224,9 @@ export function ActivityRegistrationPage() {
       />
 
       {checkin ? (
-        <CheckinDialog
-          state={checkin}
-          onClose={() => setCheckin(null)}
-          onDone={() => {
+        <StudentAttendance registration={checkin.registration} mode={checkin.mode}
+          onClose={() => {setCheckin(null);loadData();}}
+          onSaved={() => {
             setCheckin(null);
             loadData();
           }}
@@ -318,7 +300,7 @@ function RegistrationCard({
   registration: MyRegistration;
   onEdit: () => void;
   onCancel: () => void;
-  onCheckin: () => void;
+  onCheckin: (mode: "public" | "personal") => void;
 }) {
   const active = registration.status === "active";
   const canCheckin = active && registration.checkin_open && registration.checkin_state === "none";
@@ -383,155 +365,17 @@ function RegistrationCard({
 
       {canCheckin ? (
         <div className="mt-4">
-          <Button variant="success" className="w-full" onClick={onCheckin}>
-            ✓ 签到
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {registration.public_checkin && <Button variant="success" onClick={() => onCheckin("public")}>扫现场公开码</Button>}
+            <Button onClick={() => onCheckin("personal")}>出示个人签到码</Button>
+          </div>
         </div>
       ) : null}
+      <AttendanceInfo method={registration.checkin_method} at={registration.checked_in_at}/>
       {active && registration.checkin_state === "pending" ? (
         <p className="mt-3 text-xs text-[#ff9800]">签到已记录，待管理员确认后生效</p>
       ) : null}
     </Card>
-  );
-}
-
-/** 签到对话框：输入本人一次性签到码，或调起摄像头扫管理员出示的二维码。 */
-function CheckinDialog({
-  state,
-  onClose,
-  onDone,
-}: {
-  state: CheckinState;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [code, setCode] = useState(state.code);
-  const [submitting, setSubmitting] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  // 扫描回调可能连续触发，只取第一次成功识别
-  const scannedRef = useRef(false);
-
-  const submit = useCallback(
-    async (codeOverride?: string) => {
-      const trimmed = (codeOverride ?? code).trim();
-      if (!/^\d{6}$/.test(trimmed)) {
-        toast.error("请输入 6 位数字签到码");
-        return;
-      }
-      setSubmitting(true);
-      try {
-        const result = await checkinQuestionnaire(
-          state.registration.questionnaire_id,
-          trimmed,
-        );
-        if (result.success) {
-          toast.success(result.message || "签到成功");
-          onDone();
-        } else {
-          toast.error(result.message || "签到失败");
-        }
-      } catch (error) {
-        toast.error(errorMessage(error, "签到失败"));
-      } finally {
-        setSubmitting(false);
-      }
-    },
-    [code, state.registration.questionnaire_id, onDone],
-  );
-
-  // 摄像头扫码：识别签到二维码链接（或纯 6 位码文本）后自动提交
-  useEffect(() => {
-    if (!scanning) return;
-    const video = videoRef.current;
-    if (!video) return;
-    const scanner = new QrScanner(
-      video,
-      (result) => {
-        if (scannedRef.current) return;
-        const text = result.data.trim();
-        let scanned = "";
-        if (/^\d{6}$/.test(text)) {
-          scanned = text;
-        } else {
-          try {
-            const url = new URL(text);
-            const qid = url.searchParams.get("checkin");
-            const codeParam = url.searchParams.get("code") ?? "";
-            if (qid && qid !== state.registration.questionnaire_id) {
-              toast.error("该二维码属于其他活动");
-              return;
-            }
-            if (/^\d{6}$/.test(codeParam)) scanned = codeParam;
-          } catch {
-            // 非 URL 文本，忽略
-          }
-        }
-        if (!scanned) {
-          toast.error("无法识别的二维码");
-          return;
-        }
-        scannedRef.current = true;
-        setScanning(false);
-        setCode(scanned);
-        submit(scanned);
-      },
-      { returnDetailedScanResult: true, highlightScanRegion: true },
-    );
-    scanner.start().catch(() => {
-      toast.error("无法打开摄像头，请检查浏览器权限后重试");
-      setScanning(false);
-    });
-    return () => {
-      scanner.stop();
-      scanner.destroy();
-    };
-  }, [scanning, state.registration.questionnaire_id, submit]);
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title={`签到 - ${state.registration.questionnaire_title}`} className="max-w-sm">
-        <p className="mb-4 text-sm text-[#666]">
-          请输入您的 6 位签到码（活动现场向管理员获取，每人一码），或扫管理员出示的二维码
-        </p>
-        {scanning ? (
-          <div className="mb-4 overflow-hidden rounded-md bg-black">
-            <video ref={videoRef} className="h-56 w-full object-cover" muted playsInline />
-          </div>
-        ) : (
-          <Input
-            value={code}
-            onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-            placeholder="6 位签到码"
-            inputMode="numeric"
-            autoFocus
-            className="mb-4 text-center font-mono text-xl tracking-[0.4em]"
-            onKeyDown={(event) => {
-              if (event.key === "Enter") submit();
-            }}
-          />
-        )}
-        <div className="flex gap-3">
-          {scanning ? (
-            <Button variant="secondary" className="flex-1" onClick={() => setScanning(false)}>
-              停止扫码
-            </Button>
-          ) : (
-            <>
-              <Button className="flex-1" onClick={() => submit()} disabled={submitting}>
-                {submitting ? "签到中..." : "确认签到"}
-              </Button>
-              <Button variant="secondary" className="flex-1" onClick={() => setScanning(true)}>
-                📷 扫码
-              </Button>
-            </>
-          )}
-          <Button variant="secondary" className="flex-1" onClick={onClose}>
-            取消
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }
 

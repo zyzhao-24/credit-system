@@ -53,11 +53,12 @@ def test_slot_ids_categories_checkin_and_manual_credit_defaults(app, database, s
     assert checkin("open","B")["success"]
     rows = client.get("/api/admin/questionnaire/responses/test-slots",headers=admin).json["responses"]
     a,b = sorted(rows,key=lambda r:r["student_id"])
-    assert a["checkin_code"] == "" and b["checkin_code"] and b["assigned_session"] == "下午调整"
+    assert not a["slot_checkin_open"] and b["slot_checkin_open"] and b["assigned_session"] == "下午调整"
     assert checkin("open","A")["success"]
     assert checkin("close","A")["success"]
-    assert client.post("/api/student/questionnaire/test-slots/checkin",headers=students[1],
-                       json={"code":b["checkin_code"]}).json["success"]
+    personal = client.post("/api/student/questionnaire/test-slots/checkin/personal", headers=students[1]).json["token"]
+    assert client.post("/api/admin/questionnaire/test-slots/checkin/personal", headers=admin,
+                       json={"session":"B", "token":personal, "confirm":True}).json["success"]
     assert not client.get("/api/admin/records/record-1/checked_in_missing",headers=admin).json["students"]
     suggested = client.get("/api/admin/records/rec-2/checked_in_missing",headers=admin).json["students"][0]
     assert suggested["student_id"] == "1002" and suggested["categories"] == list(r2.categories)
@@ -78,9 +79,9 @@ def test_slot_ids_categories_checkin_and_manual_credit_defaults(app, database, s
     assert post_registrations(client, bulk, headers=admin, rows=[{"student_id":"1009","session_choices":["A"]}]).json["success"]
     rows = client.get(f"/api/admin/questionnaire/responses/{other}", headers=admin).json["responses"]
     assert {r["assigned_session_id"] for r in rows} == {"A","B"}
-    assert not any(r["checkin_code"] for r in rows)
+    assert not any(r["slot_checkin_open"] for r in rows)
     assert checkin("open","A")["success"]
-    assert not any(r["checkin_code"] for r in client.get(f"/api/admin/questionnaire/responses/{other}",headers=admin).json["responses"])
+    assert not any(r["slot_checkin_open"] for r in client.get(f"/api/admin/questionnaire/responses/{other}",headers=admin).json["responses"])
 
 
 

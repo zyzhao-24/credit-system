@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from "react";
+import QrScanner from "qr-scanner";
+import QRCode from "react-qr-code";
+import { toast } from "sonner";
+import { errorMessage } from "@/api/client";
+import { checkinQuestionnaire, getPersonalTicket, getPublicTicket, verifyPersonalTicket, type ScannedStudent } from "@/api/service";
+import type { MyRegistration } from "@/api/types";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent } from "./ui/dialog";
+import { Input } from "./ui/input";
+
+const personalPrefix = "credit-checkin:personal:";
+const methodNames: Record<string,string> = {public:"公开扫码", personal:"个人码核验", manual:"管理员手动签到", legacy:"历史签到"};
+export function AttendanceInfo({method, at, operator}: {method:string; at:string; operator?:string}) {
+  return at ? <span className="text-xs text-slate-600">{methodNames[method] || "历史签到"} · {at}{operator && ` · ${operator}`}</span> : null;
+}
+
+function Code({value, label, large = false}: {value:string; label:string; large?:boolean}) {
+  return <div className="mx-auto my-4 w-fit max-w-full bg-white p-5" aria-label={label} role="img">
+    <QRCode value={value} size={large ? 600 : 248} style={{maxWidth:"100%",width:large ? "min(65vmin, 600px)" : undefined,height:"auto"}}/>
+  </div>;
+}
+
+function Scanner({onRead, autoCamera=false}: {onRead:(text:string, camera:boolean)=>Promise<void>; autoCamera?:boolean}) {
+  const [camera,setCamera] = useState(autoCamera);
+  const [value,setValue] = useState("");
+  const [busy,setBusy] = useState(false);
+  const video = useRef<HTMLVideoElement>(null);
+  const reading = useRef(false);
+  const handler = useRef(onRead);
+  useEffect(() => { handler.current = onRead; }, [onRead]);
+  async function accept(text:string, fromCamera:boolean) {
+    if (reading.current || !text.trim()) return;
+    reading.current = true;
+    setBusy(true);
+    setCamera(false);
+    try { await handler.current(text.trim(),fromCamera); setValue(""); }
+    catch (error) { toast.error(errorMessage(error,"扫码失败")); }
+    finally { reading.current=false; setBusy(false); }
+  }
+  useEffect(() => {
+    if (!camera || !video.current) return;
+    let live = true;
+    const scanner = new QrScanner(video.current, result => {if(live) void accept(result.data,true);},
+      {returnDetailedScanResult:true,preferredCamera:"environment"});
+    scanner.start().catch(() => {
+      if (live) { toast.error("无法打开摄像头，请检查权限或使用扫码枪"); setCamera(false); }
+    });
+    return () => { live=false; scanner.destroy(); };
+  },[camera]);
+  return <div className="space-y-3">
+    {camera && <video ref={video} muted playsInline className="h-52 w-full rounded bg-black object-cover"/>}
+    <Button disabled={busy} onClick={() => setCamera(!camera)}>{camera ? "停止摄像头" : "打开摄像头扫码"}</Button>
+    <form className="flex gap-2" onSubmit={e => {e.preventDefault(); void accept(value,false);}}>
+      <Input aria-label="扫码枪输入" placeholder="扫码枪输入或粘贴二维码内容" autoFocus={!autoCamera} value={value} onChange={e => setValue(e.target.value)}/>
+      <Button type="submit" variant="secondary" disabled={busy || !value.trim()}>读取</Button>
+    </form>
+  </div>;
+}
+
+export function PublicDisplay({id,slot,title,onClose}:{id:string;slot:string;title:string;onClose:()=>void}) {
+  const [url,setUrl] = useState("");
+  const [notice,setNotice] = useState("正在获取动态码…");
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer: number | undefined;
+    let expiry: number | undefined;
+    async function refresh() {
+      const start=performance.now();
+      try {
+        const r=await getPublicTicket(id,slot,abort.signal);
+        if (abort.signal.aborted) return;
+        if (!r.success) {setUrl("");setNotice(r.message || "公开签到已关闭");return;}
+        const remaining=(r.expires_at-r.server_time)*1000-(performance.now()-start);
+        if (remaining <= 0) throw new Error("获取超时，正在更新");
+        const link = new URL("/student/activities",window.location.origin);
+        link.searchParams.set("checkin",id);
+        link.hash=new URLSearchParams({public:r.token}).toString();
+        setUrl(link.href);
+        window.clearTimeout(expiry);
+        expiry=window.setTimeout(() => {setUrl("");setNotice("正在更新动态码…");},remaining);
+        timer=window.setTimeout(refresh,Math.max(60, Math.ceil((r.issued_at+1-r.server_time)*1000)));
+      } catch {
+        if (abort.signal.aborted) return;
+        setUrl("");setNotice("连接中断，正在重试…");
+        timer=window.setTimeout(refresh,1000);
+      }
+    }
+    void refresh();
+    return () => {abort.abort();window.clearTimeout(timer);window.clearTimeout(expiry);};
+  },[id,slot]);
+  return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={title} className="max-w-4xl text-center">
+    <p>请先登录学生账号，再扫本场公开码。</p>
+    {url ? <Code value={url} label="公开签到动态码" large/> : <p role="status" className="py-10 text-center">{notice}</p>}
+    <p className="text-center text-sm text-slate-600">每秒换码 · 每码有效 5 秒</p>
+  </DialogContent></Dialog>;
+}
+
+export function StaffScan({id,slot,title,onClose,onSaved}:{id:string;slot:string;title:string;onClose:()=>void;onSaved:()=>void}) {
+  const [scan,setScan]=useState<{ticket:string;person:ScannedStudent}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [autoCamera,setAutoCamera]=useState(false);
+  async function read(text:string,camera:boolean) {
+    if (!text.startsWith(personalPrefix)) throw new Error("请扫描学生页面的个人码");
+    const ticket=text.slice(personalPrefix.length);
+    const r=await verifyPersonalTicket(id,slot,ticket,false);
+    if (!r.success) throw new Error(r.message || "个人码无效");
+    setAutoCamera(camera);
+    setScan({ticket,person:r});
+  }
+  async function confirm() {
+    if (!scan) return;
+    setBusy(true);
+    try {
+      const r=await verifyPersonalTicket(id,slot,scan.ticket,true);
+      if (!r.success) throw new Error(r.message || "确认失败");
+      toast.success(r.message);setScan(null);onSaved();
+    } catch(error) {toast.error(errorMessage(error,"确认失败"));}
+    finally {setBusy(false);}
+  }
+  return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={title}>
+    {scan ? <div className="space-y-3">
+      <p className="text-lg font-semibold">{scan.person.student_name} · {scan.person.student_id}</p>
+      {scan.person.checked_in_at ? <AttendanceInfo method={scan.person.checkin_method} at={scan.person.checked_in_at}/> :
+        <><p>请现场核对学生身份后确认。</p><Button disabled={busy} onClick={confirm}>确认到场</Button></>}
+      <Button variant="secondary" disabled={busy} onClick={() => setScan(null)}>继续扫码</Button>
+    </div> : <Scanner onRead={read} autoCamera={autoCamera}/>}
+  </DialogContent></Dialog>;
+}
+
+export function StudentAttendance({registration,mode,onClose,onSaved}:{registration:MyRegistration;mode:"public"|"personal";onClose:()=>void;onSaved:()=>void}) {
+  const id=registration.questionnaire_id;
+  const [token,setToken]=useState("");
+  const [message,setMessage]=useState("正在获取个人码…");
+  useEffect(() => {
+    if(mode!=="personal") return;
+    let live=true;
+    getPersonalTicket(id).then(r => {
+      if(!live) return;
+      if(r.success && r.token) setToken(r.token);
+      else setMessage(r.already_checked_in ? "您已签到" : r.message || "无法获取个人码");
+    }).catch(e => {if(live) setMessage(errorMessage(e,"无法获取个人码"));});
+    return () => {live=false;};
+  },[id,mode]);
+  async function read(text:string) {
+    let link:URL;
+    try {link=new URL(text);} catch {throw new Error("请扫描本场大屏上的公开码");}
+    const ticket=new URLSearchParams(link.hash.slice(1)).get("public");
+    if (!ticket || link.searchParams.get("checkin")!==id) throw new Error("请扫描本问卷的公开码");
+    const r=await checkinQuestionnaire(id,ticket);
+    if(!r.success) throw new Error(r.message || "签到失败");
+    toast.success(r.message);onSaved();
+  }
+  return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={mode==="public" ? "扫现场公开码" : "出示个人签到码"}>
+    <p className="mb-3">{registration.questionnaire_title} · {registration.assigned_session}</p>
+    {mode==="public" ? <Scanner onRead={read}/> : token ? <>
+      <Code value={personalPrefix+token} label="个人签到码"/><p className="text-center">请向本场工作人员出示，由工作人员扫码核验。</p>
+    </> : <p role="status">{message}</p>}
+  </DialogContent></Dialog>;
+}

@@ -163,6 +163,8 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
                 sessions=item.get("sessions", db.null()),
                 archived_session_config=item.get("archived_session_config"),
                 open_sessions=item.get("open_sessions", db.null()),
+                checkin_open=bool(item.get("open_sessions")),
+                checkin_rounds=db.null(),
                 sessions_locked=item.get("sessions_locked", False),
                 allocation_due=parse_datetime(item.get("allocation_due")),
                 end_time=parse_datetime(item["end_time"]),
@@ -185,6 +187,11 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
                 wechat=item.get("wechat", ""),
                 intended_category=item.get("intended_category", ""),
                 session_choices=item.get("session_choices", []),
+                checked_in_at=parse_datetime(item.get("checked_in_at")),
+                checkin_method=item.get("checkin_method", ""),
+                checkin_operator=item.get("checkin_operator", ""),
+                checkin_confirmed=item.get("checkin_confirmed", False),
+                absent=item.get("absent", False),
                 assigned_session=item.get("assigned_session", ""),
                 category_preferences=item.get("category_preferences", []),
                 custom_answers=item.get("custom_answers", {}),
@@ -196,6 +203,8 @@ def import_legacy_payload(payload: dict[str, Any]) -> dict[str, int]:
     from backend.services.session_allocation import migrate_legacy_sessions
     db.session.flush()
     migrate_legacy_sessions(commit=False)
+    from backend.services.checkin import migrate_open_rounds
+    migrate_open_rounds(commit=False)
     return {
         "students": len(payload.get("students", {})),
         "admins": len(payload.get("admins", {})),

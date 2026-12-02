@@ -144,6 +144,11 @@ def export_legacy_payload(redact_sensitive: bool = True) -> dict[str, Any]:
             "category_preferences": item.category_preferences,
             "custom_answers": item.custom_answers,
             "submit_time": _dt(item.submit_time),
+            "checked_in_at": _dt(item.checked_in_at),
+            "checkin_method": item.checkin_method,
+            "checkin_operator": item.checkin_operator,
+            "checkin_confirmed": item.checkin_confirmed,
+            "absent": item.absent,
             "status": item.status,
         }
         for item in QuestionnaireResponse.query.order_by(

@@ -108,6 +108,8 @@ def response_payload(response: QuestionnaireResponse, questionnaire: ActivityQue
         "submit_time": format_datetime(response.submit_time),
         "status": response.status,
         "checked_in_at": format_datetime(getattr(response, "checked_in_at", None)),
+        "checkin_method": response.checkin_method or ("legacy" if response.checked_in_at else ""),
+        "checkin_operator": response.checkin_operator or "",
         "checkin_confirmed": bool(getattr(response, "checkin_confirmed", False)),
         "checkin_state": checkin_state(response, status),
         **status,

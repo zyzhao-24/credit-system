@@ -114,7 +114,8 @@ def session_counts(template, counts=None):
         result.append({**slot, "assigned": counts.get(slot["id"], 0),
                        "record_name": record.record_name if record else "",
                        "categories": list(record.categories) if record else [],
-                       "checkin_open": slot["id"] in (template.open_sessions or [])})
+                       "checkin_open": slot["id"] in (template.open_sessions or []),
+                       "public_checkin": bool((template.checkin_rounds or {}).get(slot["id"], {}).get("public"))})
     return result
 
 
@@ -171,9 +172,6 @@ def _assign(template, config, now, *, preserve_existing=False):
         if row.assigned_session != slot:
             row.checkin_code = ""
         row.assigned_session = slot
-    from backend.services.questionnaires import assign_checkin_codes
-    if template.checkin_open:
-        assign_checkin_codes(template)
     template.allocation_due = None
     if _closed(template, now):
         template.sessions_locked = True

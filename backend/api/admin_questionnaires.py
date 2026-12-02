@@ -17,15 +17,14 @@ from backend.models import (
     Student,
     Record,
 )
+from backend.services import checkin as attendance
 from backend.services.batch_xlsx import read_rows, template_file
 from backend.services.registration_xlsx import registration_columns, registration_row
 from backend.services.exporters import xlsx_file_response
 from backend.services.permissions import check_activity_edit_permission
 from backend.services.questionnaires import (
-    assign_checkin_codes,
     bound_record,
     clear_checkin_codes,
-    generate_checkin_code,
     normalize_body,
     normalize_custom_questions,
     questionnaire_has_category_question,
@@ -102,7 +101,7 @@ def _template_payload(item: ActivityQuestionnaire, now=None) -> dict:
         "custom_questions": item.custom_questions or [],
         "body": template_body(item),
         "version": item.version,
-        # 签到会话开关（每人独立的一次性签到码在填写记录中展示）
+        # 各场次的签到与公开码开关见 sessions。
         "checkin_open": bool(getattr(item, "checkin_open", False)),
     }
 
@@ -355,6 +354,7 @@ def update_template(questionnaire_id: str):
             return _error("场次调整与已签到人数冲突")
         template.open_sessions = [s for s in template.open_sessions or [] if s in limits]
         template.checkin_open = bool(template.open_sessions)
+        template.checkin_rounds = {k:v for k,v in (template.checkin_rounds or {}).items() if k in template.open_sessions}
     template.sessions = config["slots"]
 
     new_record_id = record.record_id if record else ""
@@ -401,8 +401,8 @@ def questionnaire_responses(questionnaire_id: str):
     ranks = active_rank_map(questionnaire_id)
     for response in QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id).all():
         payload = response_payload(response, template, ranks=ranks)
-        # 每人独立的一次性签到码，仅管理端可见（学生端不下发，防止远程代签）
-        payload["checkin_code"] = getattr(response, "checkin_code", "") or ""
+        # Staff roster contains eligibility and receipts, never student tickets.
+        payload["slot_checkin_open"] = checkin_enabled(template, response)
         responses.append(payload)
     responses.sort(key=lambda item: (item["status"] != "active", item["submit_time"]))
     return jsonify({"success": True, "responses": responses})
@@ -488,6 +488,8 @@ def export_responses(questionnaire_id: str):
                 payload["assigned_session"] or ("未命名场次" if payload["is_selected"] and session_config(template) else ""),
                 " > ".join(payload["session_choice_names"]),
                 payload["assigned_session_id"], payload["assigned_session_time"], payload["assigned_record_id"],
+                attendance.METHOD_NAMES.get(payload["checkin_method"], "历史签到" if response.checked_in_at else ""),
+                payload["checkin_operator"],
                 *(_answer_text(response, qid) for qid, _ in question_columns),
             )
         )
@@ -498,7 +500,7 @@ def export_responses(questionnaire_id: str):
     return xlsx_file_response(
         f"{safe_title}_填写记录.xlsx",
         safe_title[:31] or "填写记录",
-        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态", "问卷版本", "签到", "签到时间", "分配场次", "场次志愿", "场次 ID", "场次时间", "绑定记录 ID"]
+        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态", "问卷版本", "签到", "签到时间", "分配场次", "场次志愿", "场次 ID", "场次时间", "绑定记录 ID", "签到方式", "签到操作人"]
         + [text for _, text in question_columns],
         rows,
     )
@@ -587,11 +589,10 @@ def batch_registrations(questionnaire_id):
         response.custom_answers, response.intended_category, response.category_preferences = answers, category, prefs
         response.template_snapshot, response.template_version = snapshot, template.version
         response.absent, response.checked_in_at, response.checkin_confirmed = False, None, False
+        response.checkin_method = response.checkin_operator = ""
         response.assigned_session, response.checkin_code = "", ""
     db.session.flush()
     changed(template, now)
-    if template.checkin_open:
-        assign_checkin_codes(template)
     db.session.commit()
     return jsonify(success=True, message=f"已补录 {len(rows)} 人")
 
@@ -659,121 +660,137 @@ def delete_response(response_id: str):
 # ========== 现场签到 ==========
 
 
+def _prepare_checkin(template):
+    """Serialize admission/attendance changes, then verify current edit rights."""
+    prepare_write(template)
+    if _forbidden(template):
+        return attendance.reject("无权限操作该问卷", 403)
+    return None
+
+
+def _requested_slot(template):
+    slots = session_config(template)["slots"]
+    data = request.get_json(silent=True) or {}
+    return data.get("session", slots[0]["id"] if len(slots) == 1 else None)
+
+
 @admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/checkin/open")
 @require_admin
 def open_checkin(questionnaire_id: str):
-    """开启签到：为每位未签到的报名者分配独立的 6 位一次性签到码。
-
-    码只对本人有效（签到时校验本人报名的码），签到成功后立即作废；
-    管理员在填写记录的"签到码"列现场展示或抄给学生。
-    """
+    """Open a slot once; repeated open requests keep its current round."""
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
-        return _error("问卷不存在")
+        return attendance.reject("问卷不存在")
     if _forbidden(template):
-        return _error("无权限操作该问卷", 403)
-    prepare_write(template)
-    config = session_config(template)
-    if config:
-        names = [s["id"] for s in config["slots"]]
-        slot = (request.get_json(silent=True) or {}).get("session", names[0] if len(names) == 1 else None)
-        if slot not in names:
-            return _error("请选择要开启签到的活动场次")
-        template.open_sessions = list(dict.fromkeys([*(template.open_sessions or []), slot]))
-        template.checkin_open = True
-        assigned = assign_checkin_codes(template)
-    else:
-        template.checkin_open = True
-        assigned = assign_checkin_codes(template)
+        return attendance.reject("无权限操作该问卷", 403)
+    error = _prepare_checkin(template)
+    if error:
+        return error
+    slot = _requested_slot(template)
+    if not isinstance(slot, str) or slot not in [s["id"] for s in session_config(template)["slots"]]:
+        return attendance.reject("请选择要开启签到的场次")
+    if not attendance.round_for(template, slot):
+        template.checkin_rounds = {**(template.checkin_rounds or {}), slot: attendance.new_round()}
+    template.open_sessions = list(dict.fromkeys([*(template.open_sessions or []), slot]))
+    template.checkin_open = True
     template.checkin_code = ""
     db.session.commit()
-    return jsonify({"success": True, "message": f"签到已开启，已分配 {assigned} 个签到码"})
+    return jsonify(success=True, message="该场次签到已开启")
 
 
 @admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/checkin/close")
 @require_admin
 def close_checkin(questionnaire_id: str):
-    """关闭签到：作废全部未使用的签到码（已签到记录不受影响）。"""
+    """关闭所选场次并结束本轮公开码和个人码。"""
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
-        return _error("问卷不存在")
+        return attendance.reject("问卷不存在")
     if _forbidden(template):
-        return _error("无权限操作该问卷", 403)
-    prepare_write(template)
-    config = session_config(template)
-    if config:
-        names = [s["id"] for s in config["slots"]]
-        slot = (request.get_json(silent=True) or {}).get("session", names[0] if len(names) == 1 else None)
-        if slot not in names:
-            return _error("请选择要关闭签到的活动场次")
-        template.open_sessions = [key for key in template.open_sessions or [] if key != slot]
-        clear_checkin_codes(questionnaire_id, slot)
-    else:
-        clear_checkin_codes(questionnaire_id)
+        return attendance.reject("无权限操作该问卷", 403)
+    error = _prepare_checkin(template)
+    if error:
+        return error
+    slot = _requested_slot(template)
+    if not isinstance(slot, str) or slot not in [s["id"] for s in session_config(template)["slots"]]:
+        return attendance.reject("请选择要关闭签到的场次")
+    template.open_sessions = [key for key in template.open_sessions or [] if key != slot]
+    template.checkin_rounds = {k:v for k,v in (template.checkin_rounds or {}).items() if k != slot}
+    clear_checkin_codes(questionnaire_id, slot)
     template.checkin_open = bool(template.open_sessions)
     template.checkin_code = ""
     db.session.commit()
     return jsonify({"success": True, "message": "签到已关闭"})
 
 
+@admin_questionnaires_bp.route("/api/admin/questionnaire/<questionnaire_id>/checkin/public", methods=["GET","POST"])
+@require_admin
+def public_checkin_display(questionnaire_id):
+    template = db.session.get(ActivityQuestionnaire, questionnaire_id)
+    if template is None or _forbidden(template):
+        return attendance.reject("无权限操作该问卷", 403)
+    if request.method == "GET":
+        ticket = attendance.public_ticket(template, request.args.get("session", ""))
+        if ticket is None:
+            return attendance.reject("该场次的公开签到码已关闭")
+        return jsonify(success=True, **ticket)
+    error = _prepare_checkin(template)
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    slot, enabled = data.get("session"), data.get("enabled")
+    if not isinstance(slot, str) or type(enabled) is not bool:
+        return attendance.reject("请选择场次和公开签到状态")
+    current = attendance.round_for(template, slot)
+    if not current:
+        return attendance.reject("请先开启该场次签到")
+    if enabled != bool(current["public"]):
+        template.checkin_rounds = {**template.checkin_rounds, slot: {
+            **current, "public": uuid.uuid4().hex if enabled else ""}}
+    db.session.commit()
+    return jsonify(success=True, message="公开扫码已开启" if enabled else "公开扫码已关闭")
+
+
+@admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/checkin/personal")
+@require_admin
+def scan_personal_ticket(questionnaire_id):
+    template = db.session.get(ActivityQuestionnaire, questionnaire_id)
+    if template is None or _forbidden(template):
+        return attendance.reject("无权限操作该问卷", 403)
+    data = request.get_json(silent=True) or {}
+    error = _prepare_checkin(template)
+    if error:
+        return error
+    slot = data.get("session")
+    if not isinstance(slot, str):
+        return attendance.reject("请选择核验场次")
+    response = attendance.resolve_personal(template, slot, data.get("token"))
+    if response is None:
+        return attendance.reject("个人码无效、已失效或不属于当前场次，请核对场次后重新扫码")
+    if data.get("confirm") is True:
+        return jsonify(attendance.record_attendance(response, "personal", g.current_identity["sub"]))
+    info = attendance.receipt(response)
+    db.session.commit()
+    return jsonify(success=True, **info)
+
+
 @admin_questionnaires_bp.post("/api/admin/questionnaire/response/<response_id>/checkin/confirm")
 @require_admin
 def confirm_checkin(response_id: str):
-    """管理员确认/标记签到：候补的待确认签到确认生效；未签到的直接代签成功。
-
-    代签无需签到码（管理员现场确认），签到码同时作废；缺席的报名需先取消缺席标记。
-    """
+    """Manually check in an eligible student at the staff member's selected slot."""
     response = QuestionnaireResponse.query.filter_by(response_id=response_id).first()
     if response is None:
-        return _error("记录不存在")
+        return attendance.reject("记录不存在")
     template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
     if template is None or _forbidden(template):
-        return _error("无权限操作该问卷", 403)
-    if response.status != "active":
-        return _error("该报名已取消")
-    if getattr(response, "absent", False):
-        return _error("该学生已被标记为缺席，请先取消缺席标记")
-    prepare_write(template)
+        return attendance.reject("无权限操作该问卷", 403)
+    error = _prepare_checkin(template)
+    if error:
+        return error
     db.session.refresh(response)
-    if session_config(template) and not checkin_enabled(template, response):
-        return _error("本人的分配场次未开放签到")
-    if response.checked_in_at:
-        response.checkin_confirmed = True
-        message = "签到已确认"
-    else:
-        # 管理员直接代签：立即生效（管理员确认视为已确认，不受候补待确认限制）
-        response.checked_in_at = datetime.now()
-        response.checkin_confirmed = True
-        message = "已标记签到成功"
-    response.checkin_code = ""  # 一次性码作废
-    db.session.commit()
-    return jsonify({"success": True, "message": message})
-
-
-@admin_questionnaires_bp.post("/api/admin/questionnaire/response/<response_id>/checkin/code")
-@require_admin
-def generate_response_checkin_code(response_id: str):
-    """为单个报名者手动生成一次性签到码（候补默认不分配，由管理员逐人生成）。"""
-    response = QuestionnaireResponse.query.filter_by(response_id=response_id).first()
-    if response is None:
-        return _error("记录不存在")
-    template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
-    if template is None or _forbidden(template):
-        return _error("无权限操作该问卷", 403)
-    if response.status != "active":
-        return _error("该报名已取消")
-    if response.checked_in_at:
-        return _error("该学生已签到，无需签到码")
-    prepare_write(template)
-    db.session.refresh(response)
-    if not checkin_enabled(template, response):
-        return _error("签到未开启，请先开启签到")
-    if not getattr(response, "checkin_code", ""):
-        response.checkin_code = generate_checkin_code(template.questionnaire_id)
-        db.session.commit()
-    return jsonify(
-        {"success": True, "message": "签到码已生成", "checkin_code": response.checkin_code}
-    )
+    slot = _requested_slot(template)
+    if not attendance.eligible(template, response, slot):
+        return attendance.reject("学生未获本场名额或该场次未开放签到")
+    return jsonify(attendance.record_attendance(response, "manual", g.current_identity["sub"]))
 
 
 @admin_questionnaires_bp.post("/api/admin/questionnaire/response/<response_id>/checkin/cancel")
@@ -781,21 +798,24 @@ def generate_response_checkin_code(response_id: str):
 def cancel_checkin(response_id: str):
     """取消学生的签到：清除签到记录，恢复为"未签到"。
 
-    签到仍开启时补发一个新的一次性签到码，学生可重新签到；
+    清除凭证和当前签到来源，重新签到需要有效的新凭证或现场确认；
     取消后才能标记缺席（已签到不能直接标记缺席）。
     """
     response = QuestionnaireResponse.query.filter_by(response_id=response_id).first()
     if response is None:
-        return _error("记录不存在")
+        return attendance.reject("记录不存在")
     template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
     if template is None or _forbidden(template):
-        return _error("无权限操作该问卷", 403)
+        return attendance.reject("无权限操作该问卷", 403)
+    error = _prepare_checkin(template)
+    if error:
+        return error
+    db.session.refresh(response)
     if not response.checked_in_at:
-        return _error("该学生尚未签到")
+        return attendance.reject("该学生尚未签到")
     response.checked_in_at = None
     response.checkin_confirmed = False
-    if checkin_enabled(template, response):
-        response.checkin_code = generate_checkin_code(template.questionnaire_id)
+    response.checkin_method = response.checkin_operator = response.checkin_code = ""
     db.session.commit()
     return jsonify({"success": True, "message": "已取消签到，该学生可重新签到"})
 
@@ -812,9 +832,10 @@ def toggle_absent(response_id: str):
         return _error("无权限操作该问卷", 403)
     data = request.get_json(silent=True) or {}
     absent = bool(data.get("absent", True))
-    if absent and response.checked_in_at:
-        return _error("该学生已签到，请先取消签到再标记缺席")
     now = prepare_write(template)
+    db.session.refresh(response)
+    if absent and response.checked_in_at:
+        return attendance.reject("该学生已签到，请先取消签到再标记缺席")
     response.absent = absent
     changed(template, now)
     db.session.commit()

@@ -876,50 +876,24 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
     responses = client.get(
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
     ).get_json()["responses"]
-    codes = {r["student_id"]: r["checkin_code"] for r in responses}
-    assert len(codes["1001"]) == 6
-    assert codes["1002"] == "" and codes["1003"] == ""
+    slot = next(r["assigned_session_id"] for r in responses if r["student_id"] == "1001")
+    personal_url = f"/api/student/questionnaire/{qid}/checkin/personal"
+    staff_url = f"/api/admin/questionnaire/{qid}/checkin/personal"
+    def read_ticket(header):
+        return client.post(personal_url, headers={"Authorization":header}).json
+    def scan(ticket, confirm=False):
+        return client.post(staff_url, headers={"Authorization":editor},
+                           json={"session":slot, "token":ticket, "confirm":confirm}).json
 
-    # 错误签到码拒绝
-    assert client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": "999999"},
-        headers={"Authorization": student1},
-    ).get_json()["success"] is False
-    # 名额内（1001 排名第一）用本人的码签到即生效
-    first = client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": codes["1001"]},
-        headers={"Authorization": student1},
-    ).get_json()
-    assert first["success"] is True and first["checkin_state"] == "valid"
-    # 一次性：签到成功后码立即作废
-    with app.app_context():
-        from backend.models import QuestionnaireResponse as QR
-
-        assert QR.query.filter_by(
-            questionnaire_id=qid, student_id="1001"
-        ).first().checkin_code == ""
-    # 重复签到幂等（已签到提示优先于码校验）
-    again = client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": codes["1001"]},
-        headers={"Authorization": student1},
-    ).get_json()
-    assert again["success"] is True
-
-    # 候补（1003）没有签到码，直接签到被拒；管理员手动生成后，签到与名额内一致、即生效
-    assert client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": "123456"},
-        headers={"Authorization": student3},
-    ).get_json()["success"] is False
-    r3 = next(r["response_id"] for r in responses if r["student_id"] == "1003")
-    gen = client.post(
-        f"/api/admin/questionnaire/response/{r3}/checkin/code",
-        headers={"Authorization": editor},
-    ).get_json()
-    assert gen["success"] is False
+    assert all("checkin_code" not in r for r in responses)
+    ticket = read_ticket(student1)["token"]
+    assert not read_ticket(student2)["success"] and not read_ticket(student3)["success"]
+    preview = scan(ticket)
+    assert preview["student_id"] == "1001" and not preview["checked_in_at"]
+    first = scan(ticket, True)
+    assert first["success"] and first["checkin_method"] == "personal"
+    again = scan(ticket, True)
+    assert again["already_checked_in"] and again["checked_in_at"] == first["checked_in_at"]
 
     responses = client.get(
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
@@ -948,19 +922,9 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
     ).get_json()["responses"]
     by_student = {r["student_id"]: r for r in responses}
     assert by_student["1001"]["checkin_state"] == "none"
-    new_code = by_student["1001"]["checkin_code"]
-    assert len(new_code) == 6 and new_code != codes["1001"]
-    assert client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": codes["1001"]},
-        headers={"Authorization": student1},
-    ).get_json()["success"] is False
-    recheck = client.post(
-        f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": new_code},
-        headers={"Authorization": student1},
-    ).get_json()
-    assert recheck["success"] is True and recheck["checkin_state"] == "valid"
+    new_ticket = read_ticket(student1)["token"]
+    assert new_ticket != ticket and not scan(ticket, True)["success"]
+    assert scan(new_ticket, True)["success"]
 
     # 再次取消签到后才能标记缺席；缺席不占名额，候补自动转正
     assert client.post(
@@ -998,11 +962,11 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
     ).get_json()["responses"]
     by_student = {r["student_id"]: r for r in responses}
     assert by_student["1002"]["checkin_state"] == "valid"
-    assert by_student["1002"]["checked_in_at"] and by_student["1002"]["checkin_code"] == ""
+    assert by_student["1002"]["checked_in_at"] and by_student["1002"]["checkin_method"] == "manual"
     # 被标记缺席的学生不能签到
     denied = client.post(
         f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": codes["1001"]},
+        json={"token":"expired"},
         headers={"Authorization": student1},
     ).get_json()
     assert denied["success"] is False
@@ -1044,12 +1008,7 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
     ).get_json()["responses"]
     r4 = next(r for r in responses if r["student_id"] == "1004")
-    assert r4["is_waitlist"] is True and r4["checkin_code"] == ""
-    gen4 = client.post(
-        f"/api/admin/questionnaire/response/{r4['response_id']}/checkin/code",
-        headers={"Authorization": editor},
-    ).get_json()
-    assert gen4["success"] is False
+    assert r4["is_waitlist"] and not read_ticket(student4)["success"]
 
     # 关闭签到：未使用的码全部作废，之后不能再签到
     closed = client.post(
@@ -1065,6 +1024,6 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         )
     assert client.post(
         f"/api/student/questionnaire/{qid}/checkin",
-        json={"code": codes["1002"]},
+        json={"token":"expired"},
         headers={"Authorization": student2},
     ).get_json()["success"] is False

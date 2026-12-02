@@ -30,6 +30,7 @@ from backend.services.questionnaires import (
 )
 from backend.services.students import registration_profile_complete
 from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write, settle_for_read
+from backend.services import checkin as attendance
 from backend.services.ranking import (
     active_rank_map,
     format_datetime,
@@ -125,6 +126,7 @@ def my_registrations():
                 **student_capacity(template, response, payload),
                 # 签到是否开启（学生据此显示签到入口）
                 "checkin_open": checkin_enabled(template, response),
+                "public_checkin": bool(attendance.round_for(template, response.assigned_session).get("public")),
             }
         )
         registrations.append(payload)
@@ -192,6 +194,7 @@ def submit_questionnaire():
             existing.checked_in_at = None
             existing.absent = False
             existing.checkin_confirmed = False
+            existing.checkin_method = existing.checkin_operator = ""
             existing.checkin_code = ""
             existing.phone = phone
             existing.wechat = wechat
@@ -302,43 +305,49 @@ def cancel_questionnaire(response_id: str):
     return jsonify({"success": True, "message": "取消成功"})
 
 
+@questionnaires_bp.before_request
+def timestamp_public_scan():
+    if request.endpoint == "questionnaires.checkin":
+        g.scan_received_at = attendance.server_time()
+
+
 @questionnaires_bp.post("/api/student/questionnaire/<questionnaire_id>/checkin")
 @require_student
-def checkin(questionnaire_id: str):
-    """现场签到：输入本人报名对应的一次性签到码（管理员处获取或扫码带入）。
-
-    名额内（成功）学生签到即生效；候补学生的签到记录为"待确认"，
-    待管理员确认、或因缺席转正后自动生效。签到成功后该码立即作废。
-    """
-    student_id = g.current_identity.get("sub")
+def checkin(questionnaire_id):
+    """Redeem a public ticket against the logged-in student's own allocation."""
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
-        return _error("问卷不存在")
+        return attendance.reject("问卷不存在")
     prepare_write(template)
-    if not template.checkin_open:
-        return _error("签到未开启")
-
     response = QuestionnaireResponse.query.filter_by(
-        questionnaire_id=questionnaire_id, student_id=student_id, status="active"
+        questionnaire_id=questionnaire_id, student_id=g.current_identity["sub"], status="active"
     ).first()
-    if response is None:
-        return _error("您尚未报名该活动")
-    if not checkin_enabled(template, response):
-        return _error("本人的分配场次未开放签到")
-    if getattr(response, "absent", False):
-        return _error("您已被标记为缺席，如有疑问请联系管理员")
+    if response is None or not attendance.eligible(template, response, response.assigned_session):
+        return attendance.reject("您未获本场名额或该场次未开放签到")
+    token = (request.get_json(silent=True) or {}).get("token")
+    if not attendance.valid_public_ticket(template, response.assigned_session, token, g.scan_received_at):
+        return attendance.reject("公开码已过期、已关闭或场次不符，请扫本场大屏上的最新二维码")
+    return jsonify(attendance.record_attendance(response, "public", g.current_identity["sub"]))
+
+
+@questionnaires_bp.post("/api/student/questionnaire/<questionnaire_id>/checkin/personal")
+@require_student
+def show_personal_ticket(questionnaire_id):
+    template = db.session.get(ActivityQuestionnaire, questionnaire_id)
+    if template is None:
+        return attendance.reject("问卷不存在")
+    prepare_write(template)
+    response = QuestionnaireResponse.query.filter_by(
+        questionnaire_id=questionnaire_id, student_id=g.current_identity["sub"], status="active"
+    ).first()
+    if not response or not attendance.eligible(template, response, response.assigned_session):
+        return attendance.reject("您未获本场名额或该场次未开放签到")
     if response.checked_in_at:
-        return jsonify({"success": True, "message": "您已签到过", "checkin_state": None})
-
-    # 每人独立的一次性码：必须与本人报名的码一致，别人的码无效
-    code = (request.get_json(silent=True) or {}).get("code", "").strip()
-    if not code or code != (getattr(response, "checkin_code", "") or ""):
-        return _error("签到码不正确")
-
-    # 候补与名额内一致：签到即生效
-    response.checked_in_at = datetime.now()
-    response.checkin_confirmed = True
-    # 一次性：签到成功后立即作废
-    response.checkin_code = ""
+        info = attendance.receipt(response)
+        db.session.commit()
+        return jsonify(success=True, already_checked_in=True, **info)
+    token = attendance.personal_ticket(template, response)
+    if not token:
+        return attendance.reject("个人码不可用，请刷新场次状态")
     db.session.commit()
-    return jsonify({"success": True, "message": "签到成功", "checkin_state": "valid"})
+    return jsonify(success=True, token=token)
