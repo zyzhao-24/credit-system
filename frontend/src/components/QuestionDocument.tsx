@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { RankedOptions } from "./RankedOptions";
 import type { CustomAnswers, CustomQuestion, QuestionnaireBody } from "@/api/types";
 import { Markdown, MarkdownInline } from "@/components/Markdown";
 import { answerDisplayText } from "@/lib/letter";
@@ -17,8 +19,8 @@ interface QuestionDocumentProps {
   /** 意向类别槽位：多类别记录时为文内单选；否则显示 fields.category 静态值 */
   categorySlot?: {
     options: string[];
-    value: string;
-    onChange: (value: string) => void;
+    value: string[];
+    onChange: (value: string[]) => void;
   } | null;
 }
 
@@ -39,19 +41,7 @@ export function QuestionDocument({
 
   const renderField = (field: string) => {
     if (field === "category" && categorySlot) {
-      return (
-        <select
-          value={categorySlot.value}
-          onChange={(event) => categorySlot.onChange(event.target.value)}
-          className="mx-1 h-8 rounded-md border-2 border-[#b0b0b0] bg-white px-1.5 text-sm focus:border-primary focus:outline-none"
-        >
-          {categorySlot.options.map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-      );
+      return <RankedOptions label="意向学分类别" {...categorySlot} />;
     }
     const value = fields?.[field as keyof LetterFields]?.trim();
     return (
@@ -86,43 +76,20 @@ export function QuestionDocument({
     );
   };
 
+  const slots = new Map<string, ReactNode>();
+  const source = body.map(paragraph => paragraph.map(part => {
+    if (part.type === "text") return part.text;
+    const key = `#questionnaire-slot-${slots.size}`;
+    const question = part.type === "question" ? questionMap.get(part.question_id) : null;
+    slots.set(key, part.type === "field" ? renderField(part.field) : question ? renderQuestionSlot(question) : null);
+    return `[填写](${key})`;
+  }).join("")).join("\n\n");
+  const hasCategory = body.some(parts => parts.some(p => p.type === "field" && p.field === "category"));
   return (
-    <div className="rounded-lg border border-[#e8e2d5] bg-[#fffef9] px-5 py-4">
-      {body.map((paragraph, pIndex) => {
-        // 纯文字段落：整段按 Markdown 渲染（列表/标题/公式块等可用）
-        if (paragraph.every((part) => part.type === "text")) {
-          const text = paragraph
-            .map((part) => (part.type === "text" ? part.text : ""))
-            .join("");
-          return (
-            <Markdown
-              key={pIndex}
-              text={text}
-              className="letter-paragraph mb-3 text-[15px] leading-loose text-[#333] last:mb-0"
-            />
-          );
-        }
-        // 混排段落：文字片段按行内 Markdown 渲染，槽位保持嵌入文字流
-        return (
-          <p
-            key={pIndex}
-            className="mb-3 text-[15px] leading-loose text-[#333] last:mb-0"
-            style={{ textIndent: "2em" }}
-          >
-            {paragraph.map((part, partIndex) => {
-              if (part.type === "text") {
-                return <MarkdownInline key={partIndex} text={part.text} />;
-              }
-              if (part.type === "field") {
-                return <span key={partIndex}>{renderField(part.field)}</span>;
-              }
-              const question = questionMap.get(part.question_id);
-              if (!question) return null;
-              return <span key={partIndex}>{renderQuestionSlot(question)}</span>;
-            })}
-          </p>
-        );
-      })}
+    <div className="questionnaire-paper">
+      <Markdown text={source} components={{a: ({href, children}) => href && slots.has(href)
+        ? <>{slots.get(href)}</> : <a href={href}>{children}</a>}} />
+      {categorySlot && !hasCategory && <div className="mt-4">意向学分类别 {renderField("category")}</div>}
     </div>
   );
 }

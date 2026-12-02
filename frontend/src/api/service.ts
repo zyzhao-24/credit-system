@@ -660,9 +660,19 @@ export async function getQuestionnaireResponses(
   return data;
 }
 
+export async function cancelAdminRegistration(id: string): Promise<BasicResponse> {
+  return (await api.post<BasicResponse>(`/api/admin/questionnaire/response/${id}/cancel`)).data;
+}
+
+export async function batchRegistrations(id: string, rows: {
+  student_id: string; submit_time?: string; custom_answers?: CustomAnswers; category_preferences?: string[];
+}[]): Promise<BasicResponse> {
+  return (await api.post<BasicResponse>(`/api/admin/questionnaire/${id}/registrations/batch`, {rows})).data;
+}
+
 export async function updateResponse(
   responseId: string,
-  payload: { phone: string; wechat: string; intended_category: string },
+  payload: { phone: string; wechat: string; category_preferences: string[]; session_choices?: string[] },
 ): Promise<BasicResponse> {
   const { data } = await api.put<BasicResponse>(
     `/api/admin/questionnaire/response/${responseId}`,
@@ -752,6 +762,10 @@ export async function submitFeedback(payload: {
 }
 
 /** 修改自己待处理的 BUG 反馈 */
+export async function withdrawFeedback(id: string): Promise<BasicResponse> {
+  return (await api.delete<BasicResponse>(`/api/student/feedback/${id}`)).data;
+}
+
 export async function editFeedback(
   feedbackId: string,
   content: string,

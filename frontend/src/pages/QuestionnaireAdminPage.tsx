@@ -6,6 +6,7 @@ import QRCode from "react-qr-code";
 import { downloadFile, errorMessage } from "@/api/client";
 import {
   cancelCheckin,
+  cancelAdminRegistration,
   closeCheckin,
   confirmCheckin,
   deleteQuestionnaireTemplate,
@@ -22,7 +23,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -38,6 +39,8 @@ import { PageHeader } from "@/components/PageHeader";
 import { EmptyState, Field } from "@/components/common";
 import { CheckinBadge, RegistrationBadge } from "@/components/StatusBadge";
 import { useWindowRefresh } from "@/lib/useWindowRefresh";
+import { RankedOptions } from "@/components/RankedOptions";
+import { BatchRegistrationDialog } from "@/components/BatchRegistrationDialog";
 import { composeLetter } from "@/lib/letter";
 
 const PHONE_PATTERN = /^1[3-9]\d{9}$/;
@@ -145,7 +148,7 @@ function TemplateCard({
   onOpen: () => void;
 }) {
   const isFull =
-    template.max_participants > 0 && template.response_count >= template.max_participants;
+    !template.sessions.length && template.max_participants > 0 && template.response_count >= template.max_participants;
   return (
     <Card
       role="button"
@@ -204,6 +207,7 @@ function TemplateDetailView({
   const navigate = useNavigate();
   const [responses, setResponses] = useState<AdminResponse[] | null>(null);
   const [responseSearch, setResponseSearch] = useState("");
+  const [batchOpen, setBatchOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [detailTarget, setDetailTarget] = useState<AdminResponse | null>(null);
   const [editTarget, setEditTarget] = useState<AdminResponse | null>(null);
@@ -221,7 +225,7 @@ function TemplateDetailView({
       .catch((error) => toast.error(errorMessage(error, "加载填写记录失败")));
   }, [template.questionnaire_id]);
 
-  useEffect(loadResponses, [loadResponses, template.registration_state, template.checkin_open]);
+  useEffect(loadResponses, [loadResponses, template.registration_state, template.checkin_open, template.allocation_due]);
 
   const toggleCheckin = async () => {
     setCheckinBusy(true);
@@ -315,7 +319,7 @@ function TemplateDetailView({
       ? Math.max(0, template.response_count - template.max_participants)
       : 0;
   const isFull =
-    template.max_participants > 0 && template.response_count >= template.max_participants;
+    !template.sessions.length && template.max_participants > 0 && template.response_count >= template.max_participants;
 
   return (
     <section>
@@ -346,12 +350,14 @@ function TemplateDetailView({
             <FileDown className="h-4 w-4" />
             导出记录
           </Button>
+          <Button size="sm" onClick={() => setBatchOpen(true)}>批量补录报名</Button>
           <Button size="sm" variant="danger" onClick={() => setDeleteConfirm(true)}>
             删除问卷
           </Button>
         </div>
       </div>
 
+      {batchOpen && <BatchRegistrationDialog template={template} onClose={() => setBatchOpen(false)} onSaved={() => {setBatchOpen(false); loadResponses(); onChanged();}} />}
       <Card className="mb-3 flex flex-wrap gap-x-5 gap-y-1 p-3 text-sm text-[#555]">
         <span>
           <strong>{template.questionnaire_type === "standalone" ? "类型" : "活动"}：</strong>
@@ -382,6 +388,7 @@ function TemplateDetailView({
           {isFull ? <span className="text-[#ff9800]">（已满，候补{waitlistCount}人）</span> : null}
         </span>
         <span>
+          {template.sessions.map(s => <span key={s.name} className="mr-3">{s.name} {s.assigned}/{s.capacity}</span>)}
           <strong>当前版本：</strong>v{template.version}
         </span>
       </Card>
@@ -459,7 +466,7 @@ function TemplateDetailView({
                   <TableCell>{response.phone || "-"}</TableCell>
                   <TableCell>{response.wechat || "-"}</TableCell>
                   {template.questionnaire_type !== "standalone" ? (
-                    <TableCell>{response.intended_category || "-"}</TableCell>
+                    <TableCell>{response.category_preferences.join(" → ") || response.intended_category || "-"}</TableCell>
                   ) : null}
                   <TableCell>{response.submit_time}</TableCell>
                   <TableCell className="text-center">
@@ -472,10 +479,11 @@ function TemplateDetailView({
                   <TableCell className="text-center">
                     <RegistrationBadge
                       status={response.status}
-                      isEnded={response.is_ended}
+                      missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
                       isSelected={response.is_selected}
                       isWaitlist={response.is_waitlist}
                     />
+                    {response.assigned_session && <div>{response.assigned_session}</div>}
                   </TableCell>
                   <TableCell className="text-center">
                     <CheckinBadge
@@ -571,6 +579,13 @@ function TemplateDetailView({
                           恢复
                         </Button>
                       ) : null}
+                      {response.status === "active" && !response.checked_in_at && <Button size="sm" variant="secondary" onClick={async () => {
+                        try {
+                          const result = await cancelAdminRegistration(response.response_id);
+                          if (result.success) { toast.success("报名已撤销"); loadResponses(); onChanged(); }
+                          else toast.error(result.message || "撤销失败");
+                        } catch (error) { toast.error(errorMessage(error, "撤销失败")); }
+                      }}>撤销报名</Button>}
                       <Button size="sm" variant="danger" onClick={() => setDeleteTarget(response)}>
                         删除
                       </Button>
@@ -711,7 +726,7 @@ function ResponseDetailDialog({
               </div>
               <div>
                 <strong>意向类别：</strong>
-                {response.intended_category || "-"}
+                {response.category_preferences.join(" → ") || response.intended_category || "-"}
               </div>
               <div>
                 <strong>提交时间：</strong>
@@ -725,7 +740,7 @@ function ResponseDetailDialog({
                 <strong>状态：</strong>
                 <RegistrationBadge
                   status={response.status}
-                  isEnded={response.is_ended}
+                  missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
                   isSelected={response.is_selected}
                   isWaitlist={response.is_waitlist}
                 />
@@ -783,7 +798,7 @@ function ResponseDetailDialog({
                       template.questionnaire_type === "standalone" ? "" : template.activity_name,
                     record_name:
                       response.template_snapshot?.record_name ?? template.record_name ?? "",
-                    category: response.intended_category,
+                    category: response.category_preferences.join(" → ") || response.intended_category,
                   },
                   questions,
                   response.custom_answers ?? {},
@@ -844,13 +859,12 @@ function EditResponseForm({
 }) {
   const [phone, setPhone] = useState(response.phone || "");
   const [wechat, setWechat] = useState(response.wechat || "");
-  const [category, setCategory] = useState(response.intended_category || "");
+  const [preferences, setPreferences] = useState(response.category_preferences);
+  const sessions = template.custom_questions.find(q => q.question_type === "sessions");
+  const initialChoices = sessions ? response.custom_answers?.[sessions.question_id]?.answer : [];
+  const [choices, setChoices] = useState<string[]>(Array.isArray(initialChoices) ? initialChoices : []);
+  const [changedChoices, setChangedChoices] = useState(false);
   // 意向类别选项来自绑定记录的可行类别（多类别时允许"无"）
-  const categoryOptions =
-    template.record_categories.length >= 2
-      ? ["无", ...template.record_categories]
-      : template.record_categories;
-
   const submit = async () => {
     if (!phone.trim()) return toast.error("请输入手机号");
     if (!PHONE_PATTERN.test(phone.trim())) return toast.error("请输入正确的11位手机号码");
@@ -859,7 +873,8 @@ function EditResponseForm({
       const result = await updateResponse(response.response_id, {
         phone: phone.trim(),
         wechat: wechat.trim(),
-        intended_category: category,
+        category_preferences: preferences,
+        ...(changedChoices && {session_choices: choices}),
       });
       if (result.success) {
         toast.success("修改成功");
@@ -889,16 +904,14 @@ function EditResponseForm({
       </Field>
       {template.record_categories.length > 0 ? (
         <Field label="意向学分类别">
-          <Select value={category} onChange={(e) => setCategory(e.target.value)}>
-            <option value="">请选择意向类别</option>
-            {categoryOptions.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </Select>
+          <RankedOptions label="意向类别" value={preferences} options={template.record_categories} onChange={setPreferences} />
         </Field>
       ) : null}
+      {sessions && (!template.is_ended || !response.assigned_session) && <Field label="可参加的场次">
+        {sessions.options.map(slot => <label key={slot} className="mr-3"><input type="checkbox" checked={choices.includes(slot)} onChange={e => {
+          setChangedChoices(true); setChoices(e.target.checked ? [...choices, slot] : choices.filter(s => s !== slot));
+        }}/> {slot}</label>)}
+      </Field>}
       <Field label="提交时间（只读）">
         <Input value={response.submit_time} readOnly />
       </Field>

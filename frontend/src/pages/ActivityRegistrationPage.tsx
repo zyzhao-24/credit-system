@@ -260,14 +260,14 @@ function AvailableCard({
 }) {
   const maxText = questionnaire.max_participants > 0 ? questionnaire.max_participants : "不限";
   const isFull =
-    questionnaire.max_participants > 0 && questionnaire.response_count >= questionnaire.max_participants;
+    !questionnaire.sessions.length && questionnaire.max_participants > 0 && questionnaire.response_count >= questionnaire.max_participants;
 
   return (
     <Card className="mb-5">
       <div className="flex items-start justify-between mb-3">
         <h3 className="text-lg font-semibold text-[#1976d2]">📋 {questionnaire.title}</h3>
         {questionnaire.is_registered ? (
-          questionnaire.is_waitlist ? (
+          questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
             <Badge variant="waitlist">候补</Badge>
           ) : (
             <Badge variant="qualified">成功</Badge>
@@ -288,6 +288,7 @@ function AvailableCard({
         <div>
           <strong>人数：</strong>已报名 {questionnaire.response_count}/{maxText}
         </div>
+        {questionnaire.sessions.map(s => <div key={s.name}>{s.name}：已分配 {s.assigned}/{s.capacity}</div>)}
         {isFull && !questionnaire.is_registered ? (
           <div className="text-[#ff9800]">
             <strong>提示：</strong>名额已满，报名后将进入候补名单
@@ -297,7 +298,7 @@ function AvailableCard({
       <div className="mt-4">
         {questionnaire.is_registered ? (
           <Button disabled className="w-full">
-            {questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
+            {questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
           </Button>
         ) : (
           <Button className="w-full" onClick={onRegister}>
@@ -335,6 +336,7 @@ function RegistrationCard({
           ) : null}
           <RegistrationBadge
             status={registration.status}
+            missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
             isEnded={registration.is_ended}
             isSelected={registration.is_selected}
             isWaitlist={registration.is_waitlist}
@@ -354,10 +356,11 @@ function RegistrationCard({
               : `第${registration.rank}位`}
           </div>
         ) : null}
+        {registration.assigned_session && <p><strong>分配场次：</strong>{registration.assigned_session}</p>}
         {registration.intended_category ? (
           <div>
             <strong>意向类别：</strong>
-            {registration.intended_category}
+            {registration.category_preferences.join(" → ") || registration.intended_category}
           </div>
         ) : null}
         <div>
@@ -366,14 +369,14 @@ function RegistrationCard({
         </div>
       </div>
 
-      {registration.is_ended && active ? (
+      {registration.is_ended && active && !registration.needs_session_choices ? (
         registration.is_selected ? (
           <div className="mt-3 rounded-md border-l-4 border-success bg-[#e8f5e9] px-3 py-2.5 text-sm">
             <strong>恭喜！</strong>报名成功
           </div>
         ) : (
           <div className="mt-3 rounded-md border-l-4 border-[#f44336] bg-[#ffebee] px-3 py-2.5 text-sm">
-            <strong>很遗憾，</strong>报名失败
+            {registration.is_waitlist ? "暂未获得名额；出现可参加的空位时按报名顺序递补。" : "未获得名额"}
           </div>
         )
       ) : null}
@@ -558,7 +561,7 @@ function FillDialog({
   // 意向类别由绑定记录的类别决定：多类别→文内单选槽位（缺省为"无"）；单一类别→静态值
   const recordCategories = questionnaire.record_categories ?? [];
   const showCategorySlot = recordCategories.length >= 2;
-  const [category, setCategory] = useState(existing?.intended_category ?? "");
+  const [preferences, setPreferences] = useState(existing?.category_preferences ?? []);
   const [answers, setAnswers] = useState<CustomAnswers>(existing?.custom_answers ?? {});
   // 正在侧栏作答的题目
   const [answerQid, setAnswerQid] = useState<string | null>(null);
@@ -587,14 +590,15 @@ function FillDialog({
     try {
       const payload = {
         questionnaire_id: questionnaire.questionnaire_id,
-        intended_category: category,
+        intended_category: preferences[0] ?? "",
+        category_preferences: preferences,
         custom_answers: answers,
       };
       const result = existing
         ? await updateQuestionnaireResponse(existing.response_id, payload)
         : await submitQuestionnaire(payload);
       if (result.success) {
-        toast.success(existing ? "修改成功！" : "报名成功！");
+        toast.success(existing ? "修改已保存" : "报名已提交");
         onSubmitted();
       } else {
         toast.error(result.message || (existing ? "修改失败" : "报名失败"));
@@ -608,7 +612,7 @@ function FillDialog({
   };
 
   const effectiveCategory = showCategorySlot
-    ? category || "无"
+    ? preferences.join(" → ") || "无"
     : recordCategories.length === 1
       ? recordCategories[0]
       : "";
@@ -637,7 +641,7 @@ function FillDialog({
           <strong>提示：</strong>个人信息已自动填入文中；点击文中的题目槽位，在右侧作答（支持 Markdown 与公式）
         </div>
 
-        <div className="flex gap-5 items-start">
+        <div className="flex flex-col gap-5 items-stretch md:flex-row md:items-start">
           <div className="min-w-0 flex-1">
             <QuestionDocument
               body={bodyOf(questionnaire)}
@@ -649,9 +653,9 @@ function FillDialog({
               categorySlot={
                 showCategorySlot
                   ? {
-                      options: ["无", ...recordCategories],
-                      value: category || "无",
-                      onChange: setCategory,
+                      options: recordCategories,
+                      value: preferences,
+                      onChange: setPreferences,
                     }
                   : null
               }
@@ -659,7 +663,7 @@ function FillDialog({
           </div>
 
           {answerQuestion ? (
-            <div className="w-72 shrink-0 rounded-md border border-[#e8e2d5] bg-[#fdfcf8] p-3">
+            <div className="w-full md:w-72 shrink-0 rounded-md border border-[#e8e2d5] bg-[#fdfcf8] p-3">
               <div className="mb-2 flex items-center justify-between">
                 <strong className="text-sm text-[#555]">作答</strong>
                 <button

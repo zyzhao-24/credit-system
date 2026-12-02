@@ -142,6 +142,17 @@ body {
 .md-inline .katex {
   font-size: 1.05em;
 }
+.questionnaire-paper {
+  background: #fff; border: 1px solid #dce3ea; border-radius: 0.75rem;
+  padding: clamp(1rem, 3vw, 2rem); font-size: 0.97rem; line-height: 1.8;
+  color: #273443; overflow-wrap: anywhere; overflow-x: auto;
+}
+.questionnaire-paper .md-content > * + * { margin-top: 0.85em; }
+.questionnaire-paper .md-content :is(h1, h2, h3) { line-height: 1.35; color: #203e5b; }
+.questionnaire-paper .md-content h2 { border-bottom: 1px solid #e2e8ef; padding-bottom: .35em; }
+.questionnaire-paper .md-content th { background: #eff4f8; }
+.questionnaire-paper .md-content :is(th, td) { padding: .35em .7em; }
+.questionnaire-paper .md-content blockquote { background: #f4f8fb; border-color: #82a6ba; padding: .5em 1em; }
 /* 文档段落：Markdown 段落保持首行缩进 */
 .letter-paragraph > p {
   text-indent: 2em;

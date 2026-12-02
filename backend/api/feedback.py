@@ -129,9 +129,13 @@ def submit_feedback():
     )
 
     if feedback_type == "bug":
-        content = data.get("content", "").strip()
+        if not isinstance(data.get("content"), str):
+            return _error("请提供反馈内容")
+        content = data["content"].strip()
         if not content:
-            return _error("请填写反馈内容")
+            Feedback.query.filter_by(student_id=student.student_id, type="bug", status="pending").delete()
+            db.session.commit()
+            return jsonify(success=True, message="待处理反馈已清空")
         if len(content) > MAX_CONTENT_LENGTH:
             return _error(f"内容超过最大长度 {MAX_CONTENT_LENGTH} 字")
         existing = Feedback.query.filter_by(
@@ -207,14 +211,32 @@ def edit_feedback(feedback_id: str):
     if item.status != "pending":
         return _error("已处理的反馈不可修改")
     data = request.get_json(silent=True) or {}
-    content = data.get("content", "").strip()
+    if "content" not in data or not isinstance(data["content"], str):
+        return _error("请提供反馈内容")
+    content = data["content"].strip()
     if not content:
-        return _error("请填写反馈内容")
+        return _withdraw(feedback_id)
     if len(content) > MAX_CONTENT_LENGTH:
         return _error(f"内容超过最大长度 {MAX_CONTENT_LENGTH} 字")
-    item.content = content
+    changed = Feedback.query.filter_by(feedback_id=feedback_id, student_id=item.student_id, status="pending").update({"content": content})
+    if not changed:
+        return _error("反馈状态已更新，请刷新")
     db.session.commit()
     return jsonify({"success": True, "message": "修改成功"})
+
+
+def _withdraw(feedback_id):
+    removed = Feedback.query.filter_by(feedback_id=feedback_id, student_id=g.current_identity["sub"], status="pending").delete()
+    db.session.commit()
+    if not removed:
+        return _error("仅可撤销本人的待处理反馈")
+    return jsonify(success=True, message="已撤销")
+
+
+@feedback_bp.delete("/api/student/feedback/<feedback_id>")
+@require_student
+def withdraw_feedback(feedback_id):
+    return _withdraw(feedback_id)
 
 
 @feedback_bp.post("/api/student/feedback/match")
@@ -332,7 +354,9 @@ def handle_feedback(feedback_id: str):
     - reject：拒绝漏录申请（reply 必填）
     - reopen：重新打开（回到待处理，清空结案方式；已记录的自动删除对应条目）
     """
-    item = db.session.get(Feedback, feedback_id)
+    # Serialize approval with withdrawal before creating credit entries.
+    Feedback.query.filter_by(feedback_id=feedback_id).update({Feedback.status: Feedback.status}, synchronize_session=False)
+    item = db.session.get(Feedback, feedback_id, populate_existing=True)
     if item is None:
         return _error("反馈不存在")
     data = request.get_json(silent=True) or {}

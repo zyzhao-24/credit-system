@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { datetimeExample } from "@/lib/questions";
+import { RankedOptions } from "./RankedOptions";
 import type { CustomQuestion } from "@/api/types";
 import { Markdown, MarkdownInline } from "@/components/Markdown";
 import { isMultiline, OTHER_PREFIX } from "@/lib/questions";
@@ -106,9 +108,10 @@ export function AnswerPanel({
         />
       ) : null}
 
-      {type === "date" ? (
+      {type === "date" || type === "datetime" ? (
         <Input
-          type="date"
+          type={type === "date" ? "date" : question.datetime_style && question.datetime_style !== "native" ? "text" : question.datetime_mode ?? "datetime-local"}
+          placeholder={datetimeExample(question)}
           value={stringValue}
           onChange={(event) => setString(event.target.value)}
           className="min-w-[260px]"
@@ -119,7 +122,10 @@ export function AnswerPanel({
         <SingleChoice question={question} value={stringValue} onChange={setString} />
       ) : null}
 
-      {type === "multiple_choice" ? (
+      {type === "ranking" && <RankedOptions label={question.question_text} options={question.options} value={Array.isArray(answer) ? answer : []} onChange={onChange} />}
+      {type === "yes_no" && <SingleChoice question={{...question, options: ["是", "否"], allow_other: false}} value={stringValue} onChange={setString} />}
+      {type === "sessions" && <p className="mb-2 text-sm">勾选所有能参加的场次，最终只安排一个。</p>}
+      {type === "multiple_choice" || type === "sessions" ? (
         <MultipleChoice
           question={question}
           value={Array.isArray(answer) ? answer : []}
@@ -155,6 +161,7 @@ function SingleChoice({
             onChange={() => onChange(option)}
           />
           <MarkdownInline text={option} />
+          {question.question_type === "sessions" && <small>{question.capacities?.[question.options.indexOf(option)]} 人</small>}
         </label>
       ))}
       {question.allow_other ? (
@@ -203,6 +210,7 @@ function MultipleChoice({
             onCheckedChange={(state) => toggle(option, state === true)}
           />
           <MarkdownInline text={option} />
+          {question.question_type === "sessions" && <small>{question.capacities?.[question.options.indexOf(option)]} 人</small>}
         </label>
       ))}
       {question.allow_other ? (

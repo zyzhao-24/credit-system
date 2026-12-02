@@ -21,6 +21,7 @@ from backend.models import (
 )
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.permissions import check_activity_edit_permission
+from backend.services.session_allocation import settle_for_read
 from backend.services.ranking import active_rank_map, response_payload
 
 
@@ -355,6 +356,7 @@ def checked_in_missing(record_id: str):
     )
     students = []
     if template is not None and (not template.record_id or template.record_id == record_id):
+        settle_for_read(template)
         ranks = active_rank_map(template.questionnaire_id)
         entered = {entry.student_id for entry in record.entries}
         responses = (

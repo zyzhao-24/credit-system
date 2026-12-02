@@ -89,8 +89,7 @@ function parseDoc(doc: string, chips: Map<string, ChipDesc>): QuestionnaireBody 
         if (current.length > 0) paragraphs.push(current);
         current = [];
       }
-      const text = chunk.replace(/^\n+|\n+$/g, "");
-      if (text.trim()) current.push({ type: "text", text });
+      if (chunk) current.push({ type: "text", text: chunk });
     });
   };
 

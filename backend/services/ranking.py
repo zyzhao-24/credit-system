@@ -8,6 +8,7 @@ from typing import Any
 from backend.models import ActivityQuestionnaire, QuestionnaireResponse
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.questionnaires import registration_state
+from backend.services.session_allocation import session_question
 
 
 def format_datetime(value: datetime | None) -> str:
@@ -39,7 +40,18 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
             is_waitlist = rank > questionnaire.max_participants
         else:
             is_selected = True
+    sessions = session_question(questionnaire.custom_questions)
+    pending = False
+    missing_choices = False
+    if sessions and response.status == "active" and not absent:
+        missing_choices = not (response.custom_answers or {}).get(sessions["question_id"], {}).get("answer")
+        pending = not missing_choices and not questionnaire.sessions_locked and (sessions.get("allocation_mode") == "deadline" or questionnaire.allocation_due is not None)
+        is_selected = bool(response.assigned_session)
+        is_waitlist = not is_selected and not pending and not missing_choices
     return {
+        "needs_session_choices": missing_choices,
+        "allocation_pending": pending,
+        "assigned_session": response.assigned_session or "",
         "rank": rank,
         "is_waitlist": is_waitlist,
         "is_selected": is_selected,
@@ -72,6 +84,7 @@ def response_payload(response: QuestionnaireResponse, questionnaire: ActivityQue
         "phone": response.phone,
         "wechat": response.wechat,
         "intended_category": response.intended_category,
+        "category_preferences": response.category_preferences or ([response.intended_category] if response.intended_category not in ("", "无") else []),
         "custom_answers": response.custom_answers or {},
         "template_snapshot": response.template_snapshot or None,
         "template_version": response.template_version,

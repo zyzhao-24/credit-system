@@ -99,7 +99,12 @@ export interface CustomQuestion {
     | "textarea"
     | "number"
     | "date"
+    | "ranking" | "datetime" | "sessions" | "yes_no"
     | "rating";
+  capacities?: number[];
+  allocation_mode?: "live" | "batch" | "deadline";
+  datetime_style?: "native" | "slash" | "chinese";
+  datetime_mode?: "datetime-local" | "date" | "month" | "time";
   question_text: string;
   required: boolean;
   options: string[];
@@ -159,6 +164,9 @@ export interface TemplateSnapshot {
 }
 
 export interface AvailableQuestionnaire {
+  sessions: {name: string; assigned: number; capacity: number}[];
+  allocation_pending?: boolean;
+  needs_session_choices?: boolean;
   questionnaire_id: string;
   activity_id: string;
   title: string;
@@ -181,6 +189,10 @@ export interface AvailableQuestionnaire {
 }
 
 export interface MyRegistration {
+  category_preferences: string[];
+  assigned_session: string;
+  allocation_pending: boolean;
+  needs_session_choices: boolean;
   registration_open: boolean;
   response_id: string;
   questionnaire_id: string;
@@ -328,6 +340,8 @@ export interface AllStudentCredits {
 }
 
 export interface AdminQuestionnaireTemplate {
+  sessions: {name: string; assigned: number; capacity: number}[];
+  allocation_due?: string;
   registration_state: "open" | "closed" | "ended" | "scheduled";
   questionnaire_id: string;
   /** activity_template=活动报名问卷；standalone=独立问卷（不绑定活动，activity_id 为空） */
@@ -421,6 +435,10 @@ export interface FeedbackItem {
 export type AdminQuestionnaire = AdminQuestionnaireTemplate;
 
 export interface AdminResponse {
+  category_preferences: string[];
+  assigned_session: string;
+  allocation_pending: boolean;
+  needs_session_choices: boolean;
   response_id: string;
   questionnaire_id: string;
   student_id: string;

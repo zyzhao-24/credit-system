@@ -23,7 +23,8 @@ export const QUESTION_TYPE_NAMES: Record<CustomQuestion["question_type"], string
   text: "文本题",
   textarea: "文本题",
   number: "数字题",
-  date: "日期题",
+  date: "日期（旧版）",
+  datetime: "日期与时间", ranking: "排序题", sessions: "活动场次", yes_no: "是否题",
   rating: "评分题",
 };
 
@@ -33,7 +34,7 @@ export const BUILDER_TYPES: CustomQuestion["question_type"][] = [
   "multiple_choice",
   "text",
   "number",
-  "date",
+  "datetime", "ranking", "sessions", "yes_no",
   "rating",
 ];
 
@@ -68,6 +69,15 @@ export const TEXT_FORMAT_NAMES: Record<NonNullable<CustomQuestion["format"]>, st
   idcard: "身份证号",
   regex: "自定义正则",
 };
+
+export function datetimeExample(q: CustomQuestion) {
+  const mode = q.datetime_mode ?? "datetime-local";
+  if (q.datetime_style === "chinese") {
+    return {date:"2026年12月02日", month:"2026年12月", time:"14时30分", "datetime-local":"2026年12月02日 14时30分"}[mode];
+  }
+  const iso = {date:"2026-12-02", month:"2026-12", time:"14:30", "datetime-local":"2026-12-02T14:30"}[mode];
+  return q.datetime_style === "slash" ? iso.replaceAll("-", "/").replace("T", " ") : iso;
+}
 
 export const OTHER_PREFIX = "其他：";
 
@@ -113,6 +123,8 @@ export function validateAnswers(
       if (!Array.isArray(value) || value.some((item) => !choiceValueOk(question, item))) {
         return `「${label}」的答案不在选项中`;
       }
+    } else if (type === "ranking" && (!Array.isArray(value) || value.length !== question.options.length)) {
+      return `请为「${label}」的所有选项排序`;
     } else if (type === "number") {
       const number = Number(value);
       if (Number.isNaN(number)) return `「${label}」需要填写数字`;
@@ -160,8 +172,9 @@ export function newQuestion(type: CustomQuestion["question_type"], order: number
     question_id: "",
     question_type: type === "textarea" ? "text" : type,
     question_text: "",
-    required: false,
-    options: type.includes("choice") ? ["选项1", "选项2"] : [],
+    required: type === "sessions",
+    options: type === "sessions" ? ["上午场", "下午场"] : (type.includes("choice") || type === "ranking") ? ["选项1", "选项2"] : [],
+    ...(type === "sessions" ? { capacities: [1, 1], allocation_mode: "live" } as const : {}),
     max_length: type === "text" || type === "textarea" ? 500 : 0,
     multiline: false,
     max_rating: type === "rating" ? 5 : 0,
@@ -181,7 +194,7 @@ export function validateQuestions(questions: CustomQuestion[]): string | null {
     if (!question.question_text.trim()) {
       return `题目${i + 1}的文本不能为空`;
     }
-    if (question.question_type.includes("choice")) {
+    if (question.question_type.includes("choice") || ["ranking", "sessions"].includes(question.question_type)) {
       const options = question.options.map((option) => option.trim()).filter(Boolean);
       if (options.length < 2) {
         return `题目${i + 1}至少需要2个选项`;

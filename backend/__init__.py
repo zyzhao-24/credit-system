@@ -58,6 +58,8 @@ def _ensure_schema(app: Flask) -> None:
             ],
             # 提交时保存问卷快照 + 版本号，模板修改不影响历史提交
             "questionnaire_responses": [
+                "assigned_session TEXT NOT NULL DEFAULT ''",
+                "category_preferences JSON NOT NULL DEFAULT '[]'",
                 "template_snapshot JSON",
                 "template_version INTEGER",
                 # 现场签到：签到时间、候补签到确认、缺席标记、每人一次性签到码
@@ -67,6 +69,8 @@ def _ensure_schema(app: Flask) -> None:
                 "checkin_code VARCHAR(16) NOT NULL DEFAULT ''",
             ],
             "activity_questionnaires": [
+                "sessions_locked BOOLEAN NOT NULL DEFAULT 0",
+                "allocation_due DATETIME",
                 "version INTEGER NOT NULL DEFAULT 1",
                 # 问卷绑定记录（类别题由记录类别自动生成）
                 "record_id VARCHAR(36) NOT NULL DEFAULT ''",

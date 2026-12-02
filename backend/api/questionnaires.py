@@ -20,7 +20,7 @@ from backend.services.questionnaires import (
     bound_record,
     generate_checkin_code,
     record_categories,
-    resolve_intended_category,
+    category_order,
     template_body,
     questionnaire_now,
     next_window_change,
@@ -30,6 +30,7 @@ from backend.services.questionnaires import (
     validate_answers,
 )
 from backend.services.students import registration_profile_complete
+from backend.services.session_allocation import changed, prepare_write, session_counts, settle_for_read
 from backend.services.ranking import (
     active_rank_map,
     format_datetime,
@@ -62,11 +63,13 @@ def available_questionnaires():
     for template in templates:
         if registration_state(template, now) != "open":
             continue
+        settle_for_read(template)
         active = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id, status="active")
         mine = active.filter_by(student_id=student_id).first()
         ranks = active_rank_map(template.questionnaire_id) if mine else None
         count = len(ranks) if ranks is not None else active.filter_by(absent=False).count()
         rank = ranks.get(mine.response_id, 0) if ranks is not None else 0
+        my_status = response_status(mine, template, ranks=ranks) if mine else {}
         record = bound_record(template)
         categories = list(record.categories) if record else []
         result.append(
@@ -80,13 +83,14 @@ def available_questionnaires():
                 "record_categories": categories,
                 "start_time": format_datetime(template.start_time),
                 "end_time": format_datetime(template.end_time),
+                "sessions": session_counts(template),
                 "max_participants": template.max_participants,
                 "response_count": count,
                 "is_registered": mine is not None,
                 "my_rank": rank,
-                "is_waitlist": bool(
-                    mine and template.max_participants > 0 and rank > template.max_participants
-                ),
+                "is_waitlist": my_status.get("is_waitlist", False),
+                "allocation_pending": my_status.get("allocation_pending", False),
+                "needs_session_choices": my_status.get("needs_session_choices", False),
                 "has_category_question": len(categories) >= 2,
                 "custom_questions": template.custom_questions or [],
                 "body": template_body(template),
@@ -110,6 +114,7 @@ def my_registrations():
         template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
         if template is None:
             continue
+        settle_for_read(template)
         payload = response_payload(response, template)
         payload.update(
             {
@@ -134,22 +139,21 @@ def submit_questionnaire():
 
     data = request.get_json(silent=True) or {}
     questionnaire_id = data.get("questionnaire_id", "").strip()
-    intended_category = data.get("intended_category", "").strip()
     custom_answers = data.get("custom_answers", {})
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
         return _error("问卷不存在")
-    state = registration_state(template)
+    now = prepare_write(template)
+    state = registration_state(template, now)
     if state != "open":
         return _error(WINDOW_ERRORS[state])
-    now = datetime.now()
 
     phone = student.phone
     wechat = student.wechat
     if not registration_profile_complete(student):
         return _error("请先补全注册问卷的手机号和微信号", profile_required=True)
     # 意向类别由绑定记录解析：单类别自动归入，多类别缺省为"无"
-    intended_category, category_error = resolve_intended_category(template, intended_category)
+    intended_category, preferences, category_error = category_order(template, data)
     if category_error:
         return _error(category_error)
     answer_error = validate_answers(template.custom_questions or [], custom_answers)
@@ -195,11 +199,13 @@ def submit_questionnaire():
                 status="active",
             )
             db.session.add(target)
+        target.category_preferences = preferences
         db.session.flush()
+        changed(template, now)
         # 签到开启期间的新报名（含取消后重报）：名额内自动补发一次性签到码；
         # 候补默认不发码，需要时由管理员逐人生成
         if getattr(template, "checkin_open", False) and not target.checked_in_at:
-            if not response_status(target, template)["is_waitlist"]:
+            if response_status(target, template)["is_selected"]:
                 target.checkin_code = generate_checkin_code(template.questionnaire_id)
         db.session.commit()
     except IntegrityError:
@@ -222,24 +228,29 @@ def update_questionnaire_response(response_id: str):
         return _error("请先补全注册问卷的手机号和微信号", profile_required=True)
 
     data = request.get_json(silent=True) or {}
-    intended_category = data.get("intended_category", "").strip()
     custom_answers = data.get("custom_answers", {})
     template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
     if template is None:
         return _error("问卷不存在")
-    state = registration_state(template)
+    now = prepare_write(template)
+    state = registration_state(template, now)
     if state != "open":
         return _error(WINDOW_ERRORS[state])
-    intended_category, category_error = resolve_intended_category(template, intended_category)
+    intended_category, preferences, category_error = category_order(template, data)
     if category_error:
         return _error(category_error)
     answer_error = validate_answers(template.custom_questions or [], custom_answers)
     if answer_error:
         return _error(answer_error)
+    db.session.refresh(response)
+    if response.status != "active":
+        return _error("已取消的报名无法修改")
     response.template_snapshot = template_snapshot(template)
     response.template_version = template.version
     response.intended_category = intended_category
     response.custom_answers = custom_answers
+    response.category_preferences = preferences
+    changed(template, now)
     db.session.commit()
     return jsonify({"success": True, "message": "修改成功"})
 
@@ -254,13 +265,16 @@ def cancel_questionnaire(response_id: str):
         return _error("无权限", 403)
     if response.status != "active":
         return _error("已取消，无需重复操作")
-    state = registration_state(response.questionnaire)
+    now = prepare_write(response.questionnaire)
+    db.session.refresh(response)
+    state = registration_state(response.questionnaire, now)
     if state != "open":
         return _error(WINDOW_ERRORS[state])
     if response.checked_in_at or response.absent:
         return _error("已有签到或缺席记录，请联系管理员")
     response.checkin_code = ""
     response.status = "cancelled"
+    changed(response.questionnaire, now)
     db.session.commit()
     return jsonify({"success": True, "message": "取消成功"})
 

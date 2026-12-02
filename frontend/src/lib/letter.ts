@@ -1,5 +1,5 @@
 import type { BodyField, CustomAnswers, CustomQuestion, QuestionnaireBody } from "@/api/types";
-import { bodyOf, OTHER_PREFIX } from "@/lib/questions";
+import { bodyOf, datetimeExample, OTHER_PREFIX } from "@/lib/questions";
 
 /** 信息槽位的取值：姓名/学号/联系方式/活动/记录/意向类别 */
 export type LetterFields = Partial<Record<BodyField, string>>;
@@ -10,7 +10,7 @@ function answerToText(question: CustomQuestion, value: string | string[]): strin
   if (Array.isArray(value)) {
     return value
       .map((item) => (item.startsWith(OTHER_PREFIX) ? item.slice(OTHER_PREFIX.length) : item))
-      .join("、");
+      .join(question.question_type === "ranking" ? " → " : "、");
   }
   if (question.question_type === "rating") {
     return `${value} 分`;
@@ -68,6 +68,8 @@ export function sampleAnswers(questions: CustomQuestion[]): CustomAnswers {
       case "single_choice":
         answers[question.question_id] = { answer: question.options[0] ?? "选项" };
         break;
+      case "ranking":
+      case "sessions":
       case "multiple_choice":
         answers[question.question_id] = { answer: question.options.slice(0, 2) };
         break;
@@ -75,6 +77,8 @@ export function sampleAnswers(questions: CustomQuestion[]): CustomAnswers {
       case "textarea":
         answers[question.question_id] = { answer: "示例回答内容" };
         break;
+      case "yes_no": answers[question.question_id] = { answer: "是" }; break;
+      case "datetime": answers[question.question_id] = { answer: datetimeExample(question) }; break;
       case "number":
         answers[question.question_id] = { answer: String(question.min_value ?? 1) };
         break;

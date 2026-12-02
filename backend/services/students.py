@@ -43,7 +43,14 @@ def delete_student_account(student: Student) -> int:
     for missing student IDs and treats them as historical data. Contact info
     lives on the student row itself, so it disappears with the row.
     """
-    deleted = QuestionnaireResponse.query.filter_by(student_id=student.student_id).delete()
+    from backend.services.session_allocation import changed, prepare_write, session_question
+    responses = QuestionnaireResponse.query.filter_by(student_id=student.student_id)
+    affected = [row.questionnaire for row in responses if session_question(row.questionnaire.custom_questions)]
+    for template in affected:
+        prepare_write(template)
+    deleted = responses.delete()
+    for template in affected:
+        changed(template)
     revoke_trusted_devices(student)
     db.session.delete(student)
     return deleted

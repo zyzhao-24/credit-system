@@ -93,6 +93,31 @@ def test_bug_feedback_single_pending_and_editable(
     assert done["reply"] == "已修复，请重试" and done["handled_by"] == "admin"
 
 
+def test_withdraw_own_pending_feedback(app, database, seed_legacy_payload, minimal_payload, login):
+    seed_legacy_payload(minimal_payload)
+    client = app.test_client()
+    student = login("1001", "pass123", "student")
+    other = login("1002", "pass456", "student")
+    admin = login("system", "adminpass", "admin")
+    headers = {"Authorization": student}
+    assert _submit_bug(client, student)["success"]
+    url = "/api/student/feedback"
+    bug = client.get(url, headers=headers).json["feedbacks"][0]["feedback_id"]
+    assert client.put(f"{url}/{bug}", json={"content":"  "}, headers=headers).json["success"]
+    assert client.get(url, headers=headers).json["feedbacks"] == []
+    _set_missing_open(client, admin)
+    assert _submit_missing(client, student)["success"]
+    missing = client.get(url, headers=headers).json["feedbacks"][0]["feedback_id"]
+    _set_missing_open(client, admin, False)
+    assert not client.delete(f"{url}/{missing}", headers={"Authorization":other}).json["success"]
+    assert client.delete(f"{url}/{missing}", headers=headers).json["success"]
+    assert _submit_bug(client, student)["success"]
+    bug = client.get(url, headers=headers).json["feedbacks"][0]["feedback_id"]
+    assert client.post(f"/api/admin/feedback/{bug}/handle", headers={"Authorization":admin},
+                       json={"action":"reply", "reply":"已处理"}).json["success"]
+    assert not client.delete(f"{url}/{bug}", headers=headers).json["success"]
+
+
 def test_missing_record_application_flow(
     app, database, seed_legacy_payload, minimal_payload, login
 ):

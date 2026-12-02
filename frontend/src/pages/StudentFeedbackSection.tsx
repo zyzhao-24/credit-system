@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/api/client";
 import {
   editFeedback,
+  withdrawFeedback,
   getFeedbackActivityOptions,
   getMyFeedback,
   getStudentCategories,
@@ -70,7 +71,7 @@ export function StudentFeedbackSection() {
               </p>
             </Card>
           )}
-          <HistoryCard items={missingItems} emptyText="还没有提交过活动漏录申请" />
+          <HistoryCard onChanged={load} items={missingItems} emptyText="还没有提交过活动漏录申请" />
         </div>
       </TabsContent>
     </Tabs>
@@ -89,10 +90,6 @@ function BugCard({
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    if (!content.trim()) {
-      toast.error("请填写反馈内容");
-      return;
-    }
     setBusy(true);
     try {
       const result = pendingBug
@@ -116,9 +113,9 @@ function BugCard({
     <Card>
       <h3 className="mb-1 font-semibold">BUG 反馈</h3>
       <p className="mb-3 text-xs text-[#999]">
-        每人同时只保留一条待处理的反馈，处理完成前可以直接修改内容
+        每人同时只保留一条待处理的反馈，清空并保存即可撤销待处理反馈
       </p>
-      <Field label={pendingBug ? "我的待处理反馈（可修改）" : "问题描述"} required>
+      <Field label={pendingBug ? "我的待处理反馈（可修改）" : "问题描述"}>
         <Textarea
           value={content}
           onChange={(event) => setContent(event.target.value)}
@@ -126,8 +123,8 @@ function BugCard({
           placeholder="例如：点击导出 PDF 后页面白屏…"
         />
       </Field>
-      <Button onClick={submit} disabled={busy}>
-        {busy ? "提交中..." : pendingBug ? "保存修改" : "提交反馈"}
+      <Button onClick={submit} disabled={busy || (!pendingBug && !content.trim())}>
+        {busy ? "提交中..." : pendingBug ? (content.trim() ? "保存修改" : "撤销反馈") : "提交反馈"}
       </Button>
     </Card>
   );
@@ -322,7 +319,7 @@ function MissingCard({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-function HistoryCard({ items, emptyText }: { items: FeedbackItem[] | null; emptyText: string }) {
+function HistoryCard({ items, emptyText, onChanged }: { items: FeedbackItem[] | null; emptyText: string; onChanged?: () => void }) {
   return (
     <Card>
       <h3 className="mb-3 font-semibold">我的反馈</h3>
@@ -333,7 +330,7 @@ function HistoryCard({ items, emptyText }: { items: FeedbackItem[] | null; empty
       ) : (
         <div className="flex flex-col gap-3">
           {items.map((item) => (
-            <FeedbackRow key={item.feedback_id} item={item} />
+            <FeedbackRow key={item.feedback_id} item={item} onChanged={onChanged} />
           ))}
         </div>
       )}
@@ -341,11 +338,21 @@ function HistoryCard({ items, emptyText }: { items: FeedbackItem[] | null; empty
   );
 }
 
-function FeedbackRow({ item }: { item: FeedbackItem }) {
+function FeedbackRow({ item, onChanged }: { item: FeedbackItem; onChanged?: () => void }) {
   return (
     <div className="rounded-md border border-[#e5e5e5] p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-[#999]">
         <FeedbackOutcomeBadge item={item} />
+        {onChanged && item.status === "pending" && (
+          <Button size="sm" variant="secondary" onClick={async () => {
+            try {
+              const result = await withdrawFeedback(item.feedback_id);
+              if (result.success) toast.success("申请已撤销");
+              else toast.error(result.message || "撤销失败");
+              onChanged();
+            } catch (error) { toast.error(errorMessage(error, "撤销失败")); }
+          }}>撤销申请</Button>
+        )}
         <span className="ml-auto">{item.created_at}</span>
       </div>
       {item.type === "bug" ? (

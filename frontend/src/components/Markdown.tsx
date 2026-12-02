@@ -1,4 +1,4 @@
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -13,10 +13,10 @@ function normalizeMarkdown(text: string): string {
 }
 
 /** 块级 Markdown 渲染（段落、列表、公式块等），用于正文段落与全文渲染。 */
-export function Markdown({ text, className }: { text: string; className?: string }) {
+export function Markdown({ text, className, components }: { text: string; className?: string; components?: Components }) {
   return (
     <div className={className ? `md-content ${className}` : "md-content"}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins}>
+      <ReactMarkdown components={components} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins}>
         {normalizeMarkdown(text)}
       </ReactMarkdown>
     </div>

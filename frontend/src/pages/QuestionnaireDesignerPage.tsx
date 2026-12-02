@@ -49,7 +49,7 @@ const TYPE_ICONS: Record<string, string> = {
   multiple_choice: "☑️",
   text: "✏️",
   number: "🔢",
-  date: "📅",
+  date: "📅", datetime: "📅", sessions: "🗓️", ranking: "↕", yes_no: "✓",
   rating: "⭐",
 };
 
@@ -79,6 +79,20 @@ const FIELD_ORDER: BodyField[] = [
  * 信息槽位/题目作为芯片嵌入文字流中（左侧面板拖入或点击插入到光标处），
  * 点击题目芯片在右侧面板编辑属性，学生填写后即为连贯的文档。
  */
+function defaultBody(withRegistration: boolean): QuestionnaireBody {
+  const identity: QuestionnaireBody = [[
+    { type: "text", text: "姓名：" }, { type: "field", field: "student_name" },
+    { type: "text", text: "　学号：" }, { type: "field", field: "student_id" },
+  ]];
+  return withRegistration ? [
+    [{ type: "text", text: "## 活动报名" }],
+    ...identity,
+    [{ type: "text", text: "报名活动：" }, { type: "field", field: "activity_name" }],
+    [{ type: "text", text: "活动记录：" }, { type: "field", field: "record_name" }],
+    [{ type: "text", text: "意向学分类别（按优先顺序）：" }, { type: "field", field: "category" }],
+  ] : [[{ type: "text", text: "## 问卷填写" }], ...identity];
+}
+
 export function QuestionnaireDesignerPage() {
   const { questionnaireId } = useParams<{ questionnaireId: string }>();
   const navigate = useNavigate();
@@ -102,7 +116,7 @@ export function QuestionnaireDesignerPage() {
   const [maxParticipants, setMaxParticipants] = useState("0");
   // 文档：题目定义 + 正文（可直接打字的 Markdown 文档，槽位以芯片嵌入）
   const [questions, setQuestions] = useState<CustomQuestion[]>([]);
-  const [body, setBody] = useState<QuestionnaireBody>([]);
+  const [body, setBody] = useState<QuestionnaireBody>(() => defaultBody(false));
   const [selectedQid, setSelectedQid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const editorRef = useRef<BodyEditorHandle>(null);
@@ -150,7 +164,8 @@ export function QuestionnaireDesignerPage() {
         const loadedQuestions: CustomQuestion[] = JSON.parse(
           JSON.stringify(template.custom_questions ?? []),
         );
-        setQuestions(loadedQuestions.filter((q) => q.question_type !== "description"));
+        setQuestions(loadedQuestions.filter(q => q.question_type !== "description").map(q =>
+          q.question_type === "date" ? {...q, question_type: "datetime", datetime_mode: "date"} : q));
         setBody(bodyOf(template));
       })
       .catch((error) => toast.error(errorMessage(error, "加载问卷失败")))
@@ -168,6 +183,7 @@ export function QuestionnaireDesignerPage() {
 
   /** 新建一道题并把槽位插入编辑器（pos 缺省为光标处） */
   const addQuestionOfType = (type: CustomQuestion["question_type"], pos?: number) => {
+    if (type === "sessions" && questions.some(q => q.question_type === type)) return toast.error("已有活动场次题");
     const question = { ...newQuestion(type, questions.length + 1), question_id: crypto.randomUUID() };
     setQuestions((prev) => [...prev, question]);
     editorRef.current?.insertQuestion(question.question_id, pos);
@@ -176,29 +192,9 @@ export function QuestionnaireDesignerPage() {
 
   /** 新建问卷时的默认正文：整篇都可改，这只是一个起点 */
   const applyDefaultTemplate = (withRegistration: boolean) => {
-    setBody((prev) => {
-      if (prev.length > 0) return prev;
-      return [
-        withRegistration
-          ? [
-              { type: "field", field: "student_name" },
-              { type: "text", text: "（学号：" },
-              { type: "field", field: "student_id" },
-              { type: "text", text: "）现向你报名" },
-              { type: "field", field: "activity_name" },
-              { type: "text", text: "的" },
-              { type: "field", field: "record_name" },
-              { type: "text", text: "，并且希望优先将活动学分归入" },
-              { type: "field", field: "category" },
-              { type: "text", text: "类别。" },
-            ]
-          : [
-              { type: "field", field: "student_name" },
-              { type: "text", text: "（学号：" },
-              { type: "field", field: "student_id" },
-              { type: "text", text: "）现提交本问卷。" },
-            ],
-      ];
+    setBody(prev => {
+      const untouched = [false, true].some(mode => JSON.stringify(prev) === JSON.stringify(defaultBody(mode)));
+      return !prev.length || untouched ? defaultBody(withRegistration) : prev;
     });
   };
 
@@ -395,7 +391,7 @@ export function QuestionnaireDesignerPage() {
           {activityId && recordId ? (
             <p className="text-xs text-[#777]">
               {boundCategories.length >= 2
-                ? `记录有多个类别（${boundCategories.join("、")}），将自动生成意向类别单选题；学生缺省作答时记为"无"`
+                ? `记录有多个类别（${boundCategories.join("、")}），将自动生成意向类别排序题；学生缺省作答时记为"无"`
                 : boundCategories.length === 1
                   ? `记录只有一个类别，意向类别自动归入「${boundCategories[0]}」，无需提问`
                   : "该记录没有可行类别，不生成意向类别题"}
@@ -481,7 +477,7 @@ export function QuestionnaireDesignerPage() {
         <div className="min-h-[420px] flex-1 rounded-lg border border-[#e8e2d5] bg-[#fffef9] p-5">
           {boundCategories.length >= 2 ? (
             <p className="mb-3 rounded-md bg-[#f4f9ff] px-3 py-2 text-xs text-[#555]">
-              意向学分类别（自动生成）：{boundCategories.map((c) => `○ ${c}`).join("　")}
+              意向学分类别（自动生成）：{boundCategories.map((c) => `${c}`).join("　")}
               <span className="ml-2 text-[#999]">缺省记为"无"</span>
             </p>
           ) : null}
@@ -529,18 +525,20 @@ function QuestionPropertyPanel({
   onRemove: () => void;
 }) {
   const isChoice = question.question_type.includes("choice");
+  const sessions = question.question_type === "sessions";
+  const hasOptions = isChoice || sessions || question.question_type === "ranking";
   const isText = question.question_type === "text" || question.question_type === "textarea";
 
   const updateOption = (optIndex: number, value: string) => {
     onUpdate({ options: question.options.map((opt, i) => (i === optIndex ? value : opt)) });
   };
-  const addOption = () => onUpdate({ options: [...question.options, "新选项"] });
+  const addOption = () => onUpdate({ options: [...question.options, "新选项"], ...(sessions && {capacities: [...(question.capacities ?? []), 1]}) });
   const removeOption = (optIndex: number) => {
     if (question.options.length <= 2) {
       toast.error("至少需要2个选项");
       return;
     }
-    onUpdate({ options: question.options.filter((_, i) => i !== optIndex) });
+    onUpdate({ options: question.options.filter((_, i) => i !== optIndex), ...(sessions && {capacities: question.capacities?.filter((_, i) => i !== optIndex)}) });
   };
 
   return (
@@ -563,7 +561,8 @@ function QuestionPropertyPanel({
       <div className="mb-2 flex flex-col gap-1.5 text-sm">
         <label className="flex items-center gap-1.5 cursor-pointer">
           <Checkbox
-            checked={question.required}
+            disabled={sessions}
+            checked={question.required || sessions}
             onCheckedChange={(checked) => onUpdate({ required: checked === true })}
           />
           <span>必填</span>
@@ -623,6 +622,12 @@ function QuestionPropertyPanel({
             ) : null}
           </>
         ) : null}
+        {sessions && <label>场次分配时机<Select value={question.allocation_mode ?? "live"} onChange={e => onUpdate({allocation_mode: e.target.value as CustomQuestion["allocation_mode"]})}>
+          <option value="live">每次报名后调整</option><option value="batch">合并 30 秒内的变更</option><option value="deadline">截止后统一分配</option></Select></label>}
+        {question.question_type === "datetime" && <label>时间内容<Select value={question.datetime_mode ?? "datetime-local"} onChange={e => onUpdate({datetime_mode: e.target.value as CustomQuestion["datetime_mode"]})}>
+          <option value="datetime-local">日期和时间（精确到分钟）</option><option value="date">年月日</option><option value="month">年月</option><option value="time">时分</option></Select></label>}
+        {question.question_type === "datetime" && <label>输入格式<Select value={question.datetime_style ?? "native"} onChange={e => onUpdate({datetime_style: e.target.value as CustomQuestion["datetime_style"]})}>
+          <option value="native">系统日期时间选择器</option><option value="slash">斜线日期 / 冒号时间</option><option value="chinese">中文年月日 / 时分</option></Select></label>}
         {question.question_type === "number" ? (
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-1.5">
@@ -670,15 +675,18 @@ function QuestionPropertyPanel({
         ) : null}
       </div>
 
-      {isChoice ? (
+      {hasOptions ? (
         <div>
           {question.options.map((option, optIndex) => (
             <div key={optIndex} className="mb-1.5 flex gap-1.5">
               <Input
+                aria-label={sessions ? "场次名称" : "选项名称"}
                 value={option}
                 onChange={(event) => updateOption(optIndex, event.target.value)}
                 className="h-8 flex-1"
               />
+              {sessions && <label className="flex items-center gap-1 text-xs">名额<Input type="number" min={1} className="w-16" value={question.capacities?.[optIndex] ?? 1}
+                onChange={e => onUpdate({capacities: question.options.map((_, i) => i === optIndex ? Number(e.target.value) : question.capacities?.[i] ?? 1)})}/></label>}
               <Button
                 type="button"
                 variant="danger"

@@ -22,10 +22,22 @@ QUESTION_TYPES = {
     "textarea",          # 旧数据兼容：等同 text + multiline
     "number",            # 数字
     "date",              # 日期
+    "ranking", "sessions", "datetime", "yes_no",
     "rating",            # 评分（1..max_rating）
 }
 
-CHOICE_TYPES = {"single_choice", "multiple_choice"}
+CHOICE_TYPES = {"single_choice", "multiple_choice", "ranking", "sessions"}
+DATETIME_FORMATS = {"date": "%Y-%m-%d", "month": "%Y-%m", "time": "%H:%M", "datetime-local": "%Y-%m-%dT%H:%M"}
+
+def datetime_answer_format(question):
+    mode = question.get("datetime_mode", "datetime-local")
+    style = question.get("datetime_style", "native")
+    if style == "chinese":
+        return {"date":"%Y年%m月%d日", "month":"%Y年%m月", "time":"%H时%M分",
+                "datetime-local":"%Y年%m月%d日 %H时%M分"}[mode]
+    fmt = DATETIME_FORMATS[mode]
+    return fmt.replace("-", "/").replace("T", " ") if style == "slash" else fmt
+
 
 # 文本题的格式校验预设
 TEXT_FORMATS = {"none", "phone", "email", "idcard", "regex"}
@@ -41,11 +53,18 @@ OTHER_PREFIX = "其他："
 
 def normalize_custom_questions(questions: list[dict[str, Any]], preserve_ids: bool = False) -> tuple[list[dict[str, Any]] | None, str | None]:
     normalized = []
+    if not isinstance(questions, list) or any(not isinstance(item, dict) for item in questions):
+        return None, "题目格式不正确"
+    seen_ids = set()
     for index, item in enumerate(questions):
         question = dict(item)
         # 正文槽位按 question_id 引用题目，客户端提供的 ID 一律保留，缺省时生成
         if not question.get("question_id"):
             question["question_id"] = str(uuid.uuid4())
+        qid = question["question_id"]
+        if not isinstance(qid, str) or qid in seen_ids:
+            return None, "题目标识无效或重复"
+        seen_ids.add(qid)
         question["order"] = index + 1
         question_type = question.get("question_type")
         if question_type not in QUESTION_TYPES:
@@ -61,10 +80,22 @@ def normalize_custom_questions(questions: list[dict[str, Any]], preserve_ids: bo
                 return None, f"题目{index + 1}的选项重复"
             question["options"] = options
             # 允许"其他"：学生可选择并自由填写
-            question["allow_other"] = bool(question.get("allow_other", False))
+            question["allow_other"] = question_type in {"single_choice", "multiple_choice"} and bool(question.get("allow_other", False))
         else:
             question["options"] = []
             question["allow_other"] = False
+        if question_type == "sessions":
+            if any(q["question_type"] == "sessions" for q in normalized):
+                return None, "一份报名问卷只能关联一道场次题"
+            caps = question.get("capacities")
+            if not isinstance(caps, list) or len(caps) != len(options) or any(type(n) is not int or n < 1 for n in caps):
+                return None, "每个场次均需设置正整数名额"
+            if question.get("allocation_mode", "live") not in {"live", "batch", "deadline"}:
+                return None, "场次分配时机无效"
+            question["required"] = True
+        if question_type == "datetime" and (question.get("datetime_mode", "datetime-local") not in DATETIME_FORMATS
+                                            or question.get("datetime_style", "native") not in {"native", "slash", "chinese"}):
+            return None, "日期时间格式无效"
         if question_type == "rating":
             try:
                 max_rating = int(question.get("max_rating") or 5)
@@ -158,8 +189,8 @@ def questionnaire_now() -> datetime:
 def next_window_change(templates, now):
     """Delay until the next boundary, including the inclusive closing instant."""
     changes = (boundary for item in templates if item.status == "active"
-               for boundary in (item.start_time, item.end_time + timedelta(milliseconds=1))
-               if boundary > now)
+               for boundary in (item.start_time, item.end_time + timedelta(milliseconds=1), item.allocation_due)
+               if boundary is not None and boundary > now)
     upcoming = min(changes, default=None)
     return max(1, int((upcoming - now).total_seconds() * 1000) + 1) if upcoming else None
 
@@ -234,7 +265,7 @@ def normalize_body(
             if not isinstance(part, dict):
                 return None, f"第{p_index + 1}段格式不正确"
             if part.get("type") == "text":
-                text = str(part.get("text", "")).strip()
+                text = str(part.get("text", ""))
                 if text:
                     parts.append({"type": "text", "text": text})
             elif part.get("type") == "question":
@@ -309,6 +340,21 @@ def resolve_intended_category(template: ActivityQuestionnaire, requested: str) -
     return requested, None
 
 
+def category_order(template, data):
+    requested = data.get("category_preferences")
+    if requested is None:
+        old_value = data.get("intended_category", "")
+        if not isinstance(old_value, str):
+            return "", [], "意向类别格式无效"
+        value, error = resolve_intended_category(template, old_value.strip())
+        return value, [value] if value and value != "无" else [], error
+    options = record_categories(template)
+    if not isinstance(requested, list) or any(not isinstance(v, str) or v not in options for v in requested) or len(set(requested)) != len(requested):
+        return "", [], "意向类别排序无效"
+    value, error = resolve_intended_category(template, requested[0] if requested else "")
+    return value, requested or ([value] if value and value != "无" else []), error
+
+
 def template_snapshot(template: ActivityQuestionnaire) -> dict[str, Any]:
     """提交时随响应保存的问卷快照：模板后续修改不影响历史提交的解读。"""
     record = bound_record(template)
@@ -351,7 +397,23 @@ def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -
             if question.get("required"):
                 return f"请回答：{label}"
             continue
-        if question_type == "single_choice":
+        if question_type in {"sessions", "ranking"}:
+            options = question.get("options", [])
+            if not isinstance(value, list) or any(not isinstance(v, str) or v not in options for v in value) or len(set(value)) != len(value):
+                return f"「{label}」包含无效或重复选项"
+            if question_type == "ranking" and len(value) != len(options):
+                return f"请为「{label}」的全部选项排序"
+        elif question_type == "yes_no":
+            if value not in ("是", "否"):
+                return f"「{label}」请选择是或否"
+        elif question_type == "datetime":
+            fmt = datetime_answer_format(question)
+            try:
+                if datetime.strptime(value, fmt).strftime(fmt) != value:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return f"「{label}」的日期时间格式无效"
+        elif question_type == "single_choice":
             if not _choice_value_ok(question, value):
                 return f"「{label}」的答案不在选项中"
         elif question_type == "multiple_choice":
@@ -432,7 +494,9 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
     候补默认不分配签到码，需要时由管理员逐人手动生成。
     """
     from backend.services.ranking import active_rank_map
+    from backend.services.session_allocation import session_question
 
+    sessions = session_question(template.custom_questions)
     assigned = 0
     ranks = active_rank_map(template.questionnaire_id)
     responses = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id).all()
@@ -441,7 +505,9 @@ def assign_checkin_codes(template: ActivityQuestionnaire) -> int:
         rank = ranks.get(response.response_id)
         if not rank or response.checked_in_at or response.checkin_code:
             continue
-        if template.max_participants > 0 and rank > template.max_participants:
+        if sessions and not response.assigned_session:
+            continue
+        if template.max_participants > 0 and not sessions and rank > template.max_participants:
             continue
         response.checkin_code = _unused_code(used)
         assigned += 1

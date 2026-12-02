@@ -14,6 +14,7 @@ from backend.models import (
     Activity,
     ActivityQuestionnaire,
     QuestionnaireResponse,
+    Student,
     Record,
 )
 from backend.services.exporters import xlsx_file_response
@@ -30,11 +31,15 @@ from backend.services.questionnaires import (
     template_body,
     validate_template_window,
     registration_state,
+    category_order,
+    template_snapshot,
+    validate_answers,
     questionnaire_now,
     next_window_change,
 )
+from backend.services.session_allocation import changed, prepare_write, session_counts, session_question, settle_for_read
 from backend.services.ranking import active_rank_map, format_datetime, response_payload
-from backend.services.students import PHONE_PATTERN
+from backend.services.students import PHONE_PATTERN, registration_profile_complete
 
 
 admin_questionnaires_bp = Blueprint("admin_questionnaires", __name__)
@@ -62,6 +67,7 @@ def _activity_name(activity_id: str) -> str:
 
 
 def _template_payload(item: ActivityQuestionnaire, now=None) -> dict:
+    settle_for_read(item)
     response_count = QuestionnaireResponse.query.filter_by(
         questionnaire_id=item.questionnaire_id,
         status="active", absent=False,
@@ -86,6 +92,8 @@ def _template_payload(item: ActivityQuestionnaire, now=None) -> dict:
         "created_time": format_datetime(item.created_time),
         "is_ended": state in {"ended", "closed"},
         "registration_state": state,
+        "allocation_due": format_datetime(item.allocation_due),
+        "sessions": session_counts(item),
         "has_category_question": len(categories) >= 2,
         "custom_questions": item.custom_questions or [],
         "body": template_body(item),
@@ -162,7 +170,11 @@ def update_questionnaire():
         status = data.get("status", template.status)
         if status not in {"active", "closed"}:
             return _error("问卷状态不正确")
+        now = prepare_write(template)
+        if template.sessions_locked and status == "active" and template.status == "closed":
+            return _error("场次分配已锁定")
         template.status = status
+        changed(template, now)
         try:
             db.session.flush()
             if template.activity_id:
@@ -296,6 +308,16 @@ def update_template(questionnaire_id: str):
     if error:
         return _error(error)
 
+    now = prepare_write(template)
+    before = session_question(template.custom_questions)
+    after = session_question(questions)
+    if QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, status="active").first():
+        if (before or after) and (not before or not after or before["question_id"] != after["question_id"]
+                                   or not set(before["options"]).issubset(after["options"])):
+            return _error("已有报名时请保留原场次及其题目")
+        if template.sessions_locked and (before != after or template.max_participants != max_participants
+                                        or template.end_time != end or template.start_time != start):
+            return _error("截止后已锁定场次、容量与时间")
     # 标题、题目、正文或绑定记录发生变化时版本号 +1；历史提交通过快照绑定旧版本
     new_record_id = record.record_id if record else ""
     content_changed = (
@@ -312,6 +334,7 @@ def update_template(questionnaire_id: str):
     template.has_category_question = questionnaire_has_category_question(template)
     template.custom_questions = questions
     template.body = body
+    changed(template, now)
     if content_changed:
         template.version = (template.version or 1) + 1
     if not template.is_standalone:
@@ -345,6 +368,7 @@ def questionnaire_responses(questionnaire_id: str):
     if _forbidden(template):
         return _error("无权限查看该问卷", 403)
     responses = []
+    settle_for_read(template)
     ranks = active_rank_map(questionnaire_id)
     for response in QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id).all():
         payload = response_payload(response, template, ranks=ranks)
@@ -396,13 +420,18 @@ def export_responses(questionnaire_id: str):
         return str(answer)
 
     rows = []
+    settle_for_read(template)
     ranks = active_rank_map(questionnaire_id)
     for response in responses:
         payload = response_payload(response, template, ranks=ranks)
         if response.status == "cancelled":
             status_text = "已取消"
+        elif payload["needs_session_choices"]:
+            status_text = "待补场次"
+        elif payload["allocation_pending"]:
+            status_text = "待统一分配"
         elif payload["is_ended"]:
-            status_text = "成功" if payload["is_selected"] else "失败"
+            status_text = "成功" if payload["is_selected"] else "候补" if payload["is_waitlist"] else "未入选"
         else:
             status_text = "候补" if payload["is_waitlist"] else "成功"
         checkin_text = {
@@ -417,12 +446,13 @@ def export_responses(questionnaire_id: str):
                 response.student_name,
                 response.phone,
                 response.wechat,
-                response.intended_category,
+                " > ".join(payload["category_preferences"]) or response.intended_category,
                 payload["submit_time"],
                 status_text,
                 response.template_version or "",
                 checkin_text,
                 payload["checked_in_at"],
+                payload["assigned_session"] or ("待分配" if payload["allocation_pending"] else ""),
                 *(_answer_text(response, qid) for qid, _ in question_columns),
             )
         )
@@ -433,10 +463,76 @@ def export_responses(questionnaire_id: str):
     return xlsx_file_response(
         f"{safe_title}_填写记录.xlsx",
         safe_title[:31] or "填写记录",
-        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态", "问卷版本", "签到", "签到时间"]
+        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态", "问卷版本", "签到", "签到时间", "分配场次"]
         + [text for _, text in question_columns],
         rows,
     )
+
+
+@admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/registrations/batch")
+@require_admin
+def batch_registrations(questionnaire_id):
+    template = db.session.get(ActivityQuestionnaire, questionnaire_id)
+    if template is None or _forbidden(template):
+        return _error("无权限操作该问卷", 403)
+    rows = (request.get_json(silent=True) or {}).get("rows")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1000:
+        return _error("每批请提供 1 至 1000 条报名")
+    now = prepare_write(template)
+    ended = registration_state(template, now) in {"ended", "closed"}
+    questions = {q["question_id"]: q for q in template.custom_questions or []}
+    snapshot = template_snapshot(template)
+    seen = set()
+    for index, data in enumerate(rows, 1):
+        def invalid(message):
+            db.session.rollback()
+            return _error(f"第{index}条：{message}；本批次未保存")
+
+        if not isinstance(data, dict):
+            return invalid("数据格式错误")
+        sid = data.get("student_id")
+        if not isinstance(sid, str) or not sid.strip() or sid.strip() in seen:
+            return invalid("学号为空或重复")
+        sid = sid.strip()
+        seen.add(sid)
+        student = db.session.get(Student, sid)
+        if not student or not registration_profile_complete(student):
+            return invalid("学生不存在或注册问卷缺少联系方式")
+        response = QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, student_id=sid).first()
+        if response and response.status == "active":
+            return invalid("学生已经报名")
+        submitted = now
+        if data.get("submit_time") and not ended:
+            try:
+                submitted = datetime.fromisoformat(data["submit_time"])
+                if submitted.tzinfo is not None or submitted > now:
+                    return invalid("报名时间不能晚于当前北京时间")
+            except (ValueError, TypeError):
+                return invalid("时间格式不正确")
+        answers = data.get("custom_answers", {})
+        if not isinstance(answers, dict) or any(key not in questions for key in answers):
+            return invalid("答案未对应到当前问卷")
+        error = validate_answers([questions[key] for key in answers], answers)
+        if error:
+            return invalid(error)
+        category, prefs, error = category_order(template, data)
+        if error:
+            return invalid(error)
+        if response is None:
+            response = QuestionnaireResponse(response_id=str(uuid.uuid4()), questionnaire_id=questionnaire_id, student_id=sid)
+            db.session.add(response)
+        response.student_name, response.phone, response.wechat = student.name, student.phone, student.wechat
+        response.submit_time, response.status = submitted, "active"
+        response.custom_answers, response.intended_category, response.category_preferences = answers, category, prefs
+        response.template_snapshot, response.template_version = snapshot, template.version
+        response.absent, response.checked_in_at, response.checkin_confirmed = False, None, False
+        response.assigned_session, response.checkin_code = "", ""
+    db.session.flush()
+    changed(template, now)
+    if template.checkin_open:
+        assign_checkin_codes(template)
+    db.session.commit()
+    return jsonify(success=True, message=f"已补录 {len(rows)} 人")
 
 
 @admin_questionnaires_bp.put("/api/admin/questionnaire/response/<response_id>")
@@ -456,16 +552,41 @@ def update_response(response_id: str):
         response.phone = phone
     if data.get("wechat"):
         response.wechat = data["wechat"].strip()
-    if "intended_category" in data:
-        template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
-        categories = record_categories(template) if template else []
-        category = data.get("intended_category", "").strip()
-        # 管理端可改意向类别，但仍限于记录的可行类别（多类别时允许"无"）
-        if categories and len(categories) >= 2 and category not in categories and category != "无":
-            return _error("意向类别不在该记录的可行类别中")
-        response.intended_category = category
+    if "category_preferences" in data or "intended_category" in data:
+        value, preferences, error = category_order(template, data)
+        if error:
+            return _error(error)
+        response.intended_category, response.category_preferences = value, preferences
+    if "session_choices" in data:
+        now = prepare_write(template)
+        question = session_question(template.custom_questions)
+        if not question or (template.sessions_locked and response.assigned_session):
+            return _error("无法修改已锁定的场次")
+        answers = {**(response.custom_answers or {}), question["question_id"]: {"answer": data["session_choices"]}}
+        error = validate_answers([question], answers)
+        if error:
+            return _error(error)
+        response.custom_answers = answers
+        changed(template, now)
     db.session.commit()
     return jsonify({"success": True, "message": "修改成功"})
+
+
+@admin_questionnaires_bp.post("/api/admin/questionnaire/response/<response_id>/cancel")
+@require_admin
+def cancel_registration(response_id):
+    response = QuestionnaireResponse.query.filter_by(response_id=response_id).first()
+    if response is None or _forbidden(response.questionnaire):
+        return _error("无权限操作该报名", 403)
+    template = response.questionnaire
+    now = prepare_write(template)
+    db.session.refresh(response)
+    if response.checked_in_at:
+        return _error("请先取消签到，再撤销报名")
+    response.status, response.checkin_code = "cancelled", ""
+    changed(template, now)
+    db.session.commit()
+    return jsonify(success=True, message="报名已撤销")
 
 
 @admin_questionnaires_bp.delete("/api/admin/questionnaire/response/<response_id>")
@@ -477,7 +598,9 @@ def delete_response(response_id: str):
     template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
     if template is None or _forbidden(template):
         return _error("无权限操作该问卷", 403)
+    now = prepare_write(template)
     db.session.delete(response)
+    changed(template, now)
     db.session.commit()
     return jsonify({"success": True, "message": "删除成功"})
 
@@ -500,6 +623,7 @@ def open_checkin(questionnaire_id: str):
         return _error("无权限操作该问卷", 403)
     template.checkin_open = True
     template.checkin_code = ""  # 旧的共享码字段废弃，确保清空
+    settle_for_read(template)
     assigned = assign_checkin_codes(template)
     db.session.commit()
     return jsonify({"success": True, "message": f"签到已开启，已分配 {assigned} 个签到码"})
@@ -613,7 +737,9 @@ def toggle_absent(response_id: str):
     absent = bool(data.get("absent", True))
     if absent and response.checked_in_at:
         return _error("该学生已签到，请先取消签到再标记缺席")
+    now = prepare_write(template)
     response.absent = absent
+    changed(template, now)
     db.session.commit()
     return jsonify({"success": True, "message": "已标记缺席" if absent else "已取消缺席标记"})
 
@@ -622,13 +748,28 @@ def toggle_absent(response_id: str):
 @require_system_admin
 def export_all_questionnaires():
     rows = []
+    ranks = {}
     for response in QuestionnaireResponse.query.all():
         template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
         if not template:
             continue
-        status_text = "成功" if response.status == "active" else "已取消"
+        if template.questionnaire_id not in ranks:
+            settle_for_read(template)
+            ranks[template.questionnaire_id] = active_rank_map(template.questionnaire_id)
+        info = response_payload(response, template, ranks=ranks[template.questionnaire_id])
+        if response.status != "active":
+            status_text = "已取消"
+        elif info["needs_session_choices"]:
+            status_text = "待补场次"
+        elif info["allocation_pending"]:
+            status_text = "待统一分配"
+        else:
+            status_text = "成功" if info["is_selected"] else "候补"
+        categories = " > ".join(info["category_preferences"]) or response.intended_category
         type_text = "独立问卷" if template.is_standalone else "活动问卷"
-        remark = f"{_activity_name(template.activity_id)} - {template.title} ({status_text}) - 意向类别：{response.intended_category}"
+        remark = f"{_activity_name(template.activity_id)} - {template.title} ({status_text}) - 意向类别：{categories}"
+        if response.assigned_session:
+            remark += f" - 场次：{response.assigned_session}"
         rows.append(
             (type_text, response.student_id, response.student_name, response.phone, response.wechat, remark, format_datetime(response.submit_time))
         )

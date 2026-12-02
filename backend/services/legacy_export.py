@@ -114,6 +114,8 @@ def export_legacy_payload(redact_sensitive: bool = True) -> dict[str, Any]:
         item.questionnaire_id: {
             "activity_id": item.activity_id,
             "title": item.title,
+            "sessions_locked": item.sessions_locked,
+            "allocation_due": _dt(item.allocation_due),
             "start_time": _dt(item.start_time),
             "end_time": _dt(item.end_time),
             "max_participants": item.max_participants,
@@ -134,6 +136,8 @@ def export_legacy_payload(redact_sensitive: bool = True) -> dict[str, Any]:
             "phone": item.phone,
             "wechat": item.wechat,
             "intended_category": item.intended_category,
+            "assigned_session": item.assigned_session,
+            "category_preferences": item.category_preferences,
             "custom_answers": item.custom_answers,
             "submit_time": _dt(item.submit_time),
             "status": item.status,
