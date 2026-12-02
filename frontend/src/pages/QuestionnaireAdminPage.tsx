@@ -147,8 +147,7 @@ function TemplateCard({
   template: AdminQuestionnaireTemplate;
   onOpen: () => void;
 }) {
-  const isFull =
-    !template.sessions.length && template.max_participants > 0 && template.response_count >= template.max_participants;
+  const assigned = template.sessions.reduce((sum, s) => sum + s.assigned, 0);
   return (
     <Card
       role="button"
@@ -185,9 +184,7 @@ function TemplateCard({
       <p className="mt-2 text-xs text-[#777]">
         {template.start_time} ~ {template.end_time}
         <br />
-        已收集 {template.response_count} 份
-        {template.max_participants > 0 ? ` / 限 ${template.max_participants} 人` : ""}
-        {isFull ? "（已满）" : ""} · 题目 {template.custom_questions.length} 道 · v
+        有效报名 {template.response_count} 人 · 已占 {assigned}/{template.max_participants || "不限"} 人 · 题目 {template.custom_questions.length} 道 · v
         {template.version}
       </p>
     </Card>
@@ -315,12 +312,7 @@ function TemplateDetailView({
   ) ?? null;
 
   const maxText = template.max_participants > 0 ? template.max_participants : "不限";
-  const waitlistCount =
-    template.max_participants > 0
-      ? Math.max(0, template.response_count - template.max_participants)
-      : 0;
-  const isFull =
-    !template.sessions.length && template.max_participants > 0 && template.response_count >= template.max_participants;
+  const assigned = template.sessions.reduce((sum, s) => sum + s.assigned, 0);
 
   return (
     <section>
@@ -386,7 +378,7 @@ function TemplateDetailView({
         <span>
           <strong>已报名：</strong>
           {template.response_count}
-          {isFull ? <span className="text-[#ff9800]">（已满，候补{waitlistCount}人）</span> : null}
+          <span>（已占 {assigned} 人）</span>
         </span>
         <span>
           {template.sessions.map(s => <span key={s.id} className="mr-3">{slotLabel(s)} {s.assigned}/{s.capacity || "不限"}</span>)}
@@ -482,7 +474,7 @@ function TemplateDetailView({
                   <TableCell className="text-center">
                     <RegistrationBadge
                       status={response.status}
-                      failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
+                      absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
                       isSelected={response.is_selected}
                       isWaitlist={response.is_waitlist}
                     />
@@ -741,7 +733,7 @@ function ResponseDetailDialog({
                 <strong>状态：</strong>
                 <RegistrationBadge
                   status={response.status}
-                  failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
+                  absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
                   isSelected={response.is_selected}
                   isWaitlist={response.is_waitlist}
                 />

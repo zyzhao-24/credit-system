@@ -1,4 +1,4 @@
-import type { QuestionnaireSlot, RegistrationSlot, BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
+import type { CapacityReason, StudentCapacity, QuestionnaireSlot, RegistrationSlot, BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
 
 /** 正文可嵌入的信息槽位（与后端 BODY_FIELDS 一致） */
 export const FIELD_NAMES: Record<BodyField, string> = {
@@ -245,4 +245,12 @@ export function chosenCategories(slots: RegistrationSlot[], choices: string[], f
 
 export function completeOrder(options: string[], saved: string[] = []) {
   return [...new Set([...saved.filter(v => options.includes(v)), ...options])];
+}
+
+export function predictedBlockers(capacity: StudentCapacity, choices: string[]): CapacityReason[] {
+  const reasons: CapacityReason[] = [];
+  if (capacity.max_participants > 0 && capacity.assigned_count >= capacity.max_participants) reasons.push("total_full");
+  const slots = capacity.sessions.filter(s => choices.includes(s.id));
+  if (slots.length && slots.every(s => s.capacity > 0 && s.assigned >= s.capacity)) reasons.push("choices_full");
+  return reasons;
 }

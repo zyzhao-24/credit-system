@@ -87,14 +87,27 @@ def checkin_enabled(template, row):
     return bool(row.assigned_session and row.assigned_session in (template.open_sessions or []))
 
 
-def session_counts(template):
+def occupied_seats(template, *, before=None):
+    """Count occupied seats; for a student's turn, include fixed seats and earlier admissions."""
+    model = QuestionnaireResponse
+    query = db.session.query(model.assigned_session, db.func.count()).filter_by(
+        questionnaire_id=template.questionnaire_id, status="active", absent=False
+    ).filter(model.assigned_session != "")
+    if before is not None and not template.sessions_locked:
+        query = query.filter(db.or_(
+            model.checked_in_at.isnot(None),
+            model.submit_time < before.submit_time,
+            db.and_(model.submit_time == before.submit_time, model.response_pk < before.response_pk),
+        ))
+    return dict(query.group_by(model.assigned_session).all())
+
+
+def session_counts(template, counts=None):
     config = session_config(template)
     if not config:
         return []
-    rows = (db.session.query(QuestionnaireResponse.assigned_session, db.func.count())
-            .filter_by(questionnaire_id=template.questionnaire_id, status="active", absent=False)
-            .group_by(QuestionnaireResponse.assigned_session).all())
-    counts = dict(rows)
+    if counts is None:
+        counts = occupied_seats(template)
     result = []
     for slot in config["slots"]:
         record = db.session.get(Record, slot["record_id"]) if slot["record_id"] else None
@@ -108,7 +121,7 @@ def session_counts(template):
 def match_sessions(candidates, capacities, fixed, maximum=0):
     """In registration order, choose the first acceptable slot with a vacancy."""
     assigned = dict(fixed)
-    remaining = capacities.copy()
+    remaining = {slot: limit if limit > 0 else float("inf") for slot, limit in capacities.items()}
     for slot in fixed.values():
         remaining[slot] -= 1
     for person, preferences in candidates:
@@ -144,7 +157,7 @@ def _assign(template, config, now, *, preserve_existing=False):
                  .order_by(model.submit_time, model.response_pk).populate_existing().all())
     active = [row for row in responses if row.status == "active" and not row.absent]
     slots = config["slots"]
-    caps = {s["id"]: s["capacity"] or len(active) for s in slots}
+    caps = {s["id"]: s["capacity"] for s in slots}
     if len(slots) == 1:
         for row in active:
             if row.session_choices != [slots[0]["id"]]:

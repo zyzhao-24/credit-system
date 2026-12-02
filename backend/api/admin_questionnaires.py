@@ -336,6 +336,10 @@ def update_template(questionnaire_id: str):
     error = validate_config(config, template.activity_id)
     if error:
         return _error(error)
+    if max_participants and max_participants != template.max_participants:
+        checked_count = QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, status="active", absent=False).filter(QuestionnaireResponse.checked_in_at.isnot(None)).count()
+        if checked_count > max_participants:
+            return _error("总人数上限不能小于已签到人数")
     slots_changed = old_slots != config["slots"]
     if slots_changed and template.sessions_locked:
         return _error("报名已截止，场次设置已锁定")
@@ -451,6 +455,8 @@ def export_responses(questionnaire_id: str):
         payload = response_payload(response, template, ranks=ranks)
         if response.status == "cancelled":
             status_text = "已取消"
+        elif payload["absent"]:
+            status_text = "缺席"
         elif payload["allocation_failed"]:
             status_text = "失败"
         elif payload["needs_session_choices"]:
@@ -830,6 +836,8 @@ def export_all_questionnaires():
         info = response_payload(response, template, ranks=ranks[template.questionnaire_id])
         if response.status != "active":
             status_text = "已取消"
+        elif info["absent"]:
+            status_text = "缺席"
         elif info["allocation_failed"]:
             status_text = "失败"
         elif info["needs_session_choices"]:

@@ -8,7 +8,7 @@ from typing import Any
 from backend.models import ActivityQuestionnaire, QuestionnaireResponse
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.questionnaires import registration_state
-from backend.services.session_allocation import session_config
+from backend.services.session_allocation import occupied_seats, session_config, session_counts
 
 
 def format_datetime(value: datetime | None) -> str:
@@ -32,24 +32,12 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
     if ranks is None:
         ranks = active_rank_map(response.questionnaire_id)
     rank = ranks.get(response.response_id, 0) if response.status == "active" else 0
-    is_waitlist = False
-    is_selected = False
-    if response.status == "active" and not absent:
-        if questionnaire.max_participants > 0:
-            is_selected = 0 < rank <= questionnaire.max_participants
-            is_waitlist = rank > questionnaire.max_participants
-        else:
-            is_selected = True
-    sessions = session_config(questionnaire)
-    failed = False
-    pending = False
-    missing_choices = False
-    if sessions and response.status == "active" and not absent:
-        missing_choices = len(sessions["slots"]) > 1 and not response.session_choices
-        is_selected = bool(response.assigned_session)
-        failed = not is_selected and not pending and not missing_choices
-        is_waitlist = False
-    slots = {s["id"]: s for s in sessions["slots"]} if sessions else {}
+    ended = state in {"closed", "ended"}
+    slots = {s["id"]: s for s in session_config(questionnaire)["slots"]}
+    participating = response.status == "active" and not absent
+    missing_choices = participating and len(slots) > 1 and not response.session_choices
+    is_selected = participating and bool(response.assigned_session)
+    unplaced = participating and not is_selected and not missing_choices
     labels = {key: (s["name"] or "未命名场次") for key, s in slots.items()}
     assigned_slot = slots.get(response.assigned_session, {})
     return {
@@ -58,17 +46,36 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
         "assigned_record_id": assigned_slot.get("record_id", ""),
         "session_choice_names": [labels.get(i, i) for i in response.session_choices or []],
         "needs_session_choices": missing_choices,
-        "allocation_pending": pending,
+        "allocation_pending": False,
         "assigned_session": labels.get(response.assigned_session, ""),
         "session_choices": response.session_choices or [],
-        "allocation_failed": failed,
+        "allocation_failed": unplaced and ended,
         "rank": rank,
-        "is_waitlist": is_waitlist,
+        "is_waitlist": unplaced and not ended,
         "is_selected": is_selected,
-        "is_ended": state in {"closed", "ended"},
+        "is_ended": ended,
         "registration_open": state == "open",
         "absent": absent,
     }
+
+
+def student_capacity(template, response=None, status=None):
+    counts = occupied_seats(template)
+    sessions = session_counts(template, counts)
+    assigned = sum(counts.values())
+    reasons = []
+    if response is not None and status and (status["is_waitlist"] or status["allocation_failed"]):
+        # A later registrant may have taken a different slot and filled the
+        # total limit. Do not report that as the cause at an earlier turn.
+        used = counts if template.sessions_locked else occupied_seats(template, before=response)
+        if template.max_participants > 0 and sum(used.values()) >= template.max_participants:
+            reasons.append("total_full")
+        choices = response.session_choices or ([sessions[0]["id"]] if len(sessions) == 1 else [])
+        preferred = [s for s in sessions if s["id"] in choices]
+        if preferred and all(s["capacity"] > 0 and used.get(s["id"], 0) >= s["capacity"] for s in preferred):
+            reasons.append("choices_full")
+    return {"sessions": sessions, "assigned_count": assigned,
+            "max_participants": template.max_participants, "allocation_reasons": reasons}
 
 
 def checkin_state(response: QuestionnaireResponse, status: dict[str, Any]) -> str:

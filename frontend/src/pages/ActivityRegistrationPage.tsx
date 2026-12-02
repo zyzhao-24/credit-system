@@ -29,9 +29,10 @@ import { AnswerPanel } from "@/components/AnswerPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/common";
-import { chosenCategories, completeOrder, slotLabel } from "@/lib/questions";
+import { predictedBlockers, chosenCategories, completeOrder, slotLabel } from "@/lib/questions";
 import { RegistrationFields } from "@/components/RegistrationFields";
 import { QuestionDocument } from "@/components/QuestionDocument";
+import { RegistrationCapacity } from "@/components/RegistrationCapacity";
 import { CheckinBadge, RegistrationBadge } from "@/components/StatusBadge";
 import { useWindowRefresh } from "@/lib/useWindowRefresh";
 import { bodyOf, validateAnswers } from "@/lib/questions";
@@ -183,10 +184,10 @@ export function ActivityRegistrationPage() {
       <PageHeader title="活动报名" homePath="/student" backTo="/student" />
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
+        <div className="flex items-center justify-between gap-2"><TabsList>
           <TabsTrigger value="available">可报名问卷</TabsTrigger>
           <TabsTrigger value="mine">我的报名</TabsTrigger>
-        </TabsList>
+        </TabsList><Button size="sm" variant="secondary" onClick={loadData}>刷新名额</Button></div>
 
         <TabsContent value="available">
           {available.length === 0 ? (
@@ -260,16 +261,16 @@ function AvailableCard({
   questionnaire: AvailableQuestionnaire;
   onRegister: () => void;
 }) {
-  const maxText = questionnaire.max_participants > 0 ? questionnaire.max_participants : "不限";
-  const isFull =
-    !questionnaire.sessions.length && questionnaire.max_participants > 0 && questionnaire.response_count >= questionnaire.max_participants;
+  const reasons = questionnaire.is_registered ? questionnaire.allocation_reasons :
+    predictedBlockers(questionnaire, questionnaire.sessions.map(slot => slot.id));
+  const isFull = reasons.length > 0;
 
   return (
     <Card className="mb-5">
       <div className="flex items-start justify-between mb-3">
         <h3 className="text-lg font-semibold text-[#1976d2]">📋 {questionnaire.title}</h3>
         {questionnaire.is_registered ? (
-          questionnaire.allocation_failed ? <Badge variant="unqualified">报名失败</Badge> : questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
+          questionnaire.absent ? <Badge variant="ended">已标记缺席</Badge> : questionnaire.allocation_failed ? <Badge variant="unqualified">报名失败</Badge> : questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
             <Badge variant="waitlist">候补</Badge>
           ) : (
             <Badge variant="qualified">成功</Badge>
@@ -288,19 +289,15 @@ function AvailableCard({
           {questionnaire.start_time} ~ {questionnaire.end_time}
         </div>
         <div>
-          <strong>人数：</strong>已报名 {questionnaire.response_count}/{maxText}
+          <strong>有效报名：</strong>{questionnaire.response_count} 人
         </div>
-        {questionnaire.sessions.map(s => <div key={s.id}>{slotLabel(s)}：已分配 {s.assigned}/{s.capacity || "不限"}</div>)}
-        {isFull && !questionnaire.is_registered ? (
-          <div className="text-[#ff9800]">
-            <strong>提示：</strong>名额已满，报名后将进入候补名单
-          </div>
-        ) : null}
+        <RegistrationCapacity capacity={questionnaire} choices={questionnaire.session_choices} reasons={reasons}
+          label={questionnaire.is_registered ? "本轮候补原因" : "当前报名将进入候补"}/>
       </div>
       <div className="mt-4">
         {questionnaire.is_registered ? (
           <Button disabled className="w-full">
-            {questionnaire.allocation_failed ? "报名失败" : questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
+            {questionnaire.absent ? "已标记缺席" : questionnaire.allocation_failed ? "报名失败" : questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
           </Button>
         ) : (
           <Button className="w-full" onClick={onRegister}>
@@ -338,7 +335,7 @@ function RegistrationCard({
           ) : null}
           <RegistrationBadge
             status={registration.status}
-            failed={registration.allocation_failed} missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
+            absent={registration.absent} failed={registration.allocation_failed} missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
             isEnded={registration.is_ended}
             isSelected={registration.is_selected}
             isWaitlist={registration.is_waitlist}
@@ -352,10 +349,7 @@ function RegistrationCard({
         </div>
         {active && registration.rank > 0 ? (
           <div>
-            <strong>{registration.max_participants > 0 ? "排名：" : "报名顺序："}</strong>
-            {registration.max_participants > 0
-              ? `${registration.rank}/${registration.max_participants}${registration.is_waitlist ? " (候补)" : ""}`
-              : `第${registration.rank}位`}
+            <strong>报名顺序：</strong>第 {registration.rank} 位
           </div>
         ) : null}
         {registration.assigned_session && <p><strong>分配场次：</strong>{registration.assigned_session} {registration.assigned_session_time.replace("T", " ")}</p>}
@@ -371,17 +365,10 @@ function RegistrationCard({
         </div>
       </div>
 
-      {registration.is_ended && active && !registration.needs_session_choices ? (
-        registration.is_selected ? (
-          <div className="mt-3 rounded-md border-l-4 border-success bg-[#e8f5e9] px-3 py-2.5 text-sm">
-            <strong>恭喜！</strong>报名成功
-          </div>
-        ) : (
-          <div className="mt-3 rounded-md border-l-4 border-[#f44336] bg-[#ffebee] px-3 py-2.5 text-sm">
-            {registration.is_waitlist ? "暂未获得名额；出现可参加的空位时按报名顺序递补。" : "未获得名额"}
-          </div>
-        )
-      ) : null}
+      {active && <RegistrationCapacity capacity={registration} choices={registration.session_choices}
+        reasons={registration.allocation_reasons} label={registration.is_ended ? "报名失败原因" : "本轮候补原因"}/>}
+      {registration.is_waitlist && registration.registration_open &&
+        <p className="text-sm text-slate-600">截止前会按原报名顺序重新分配。你可以修改可参加的场次和志愿顺序。</p>}
 
       {active && registration.registration_open ? (
         <div className="mt-4 flex gap-3">
@@ -607,7 +594,8 @@ function FillDialog({
         ? await updateQuestionnaireResponse(existing.response_id, payload)
         : await submitQuestionnaire(payload);
       if (result.success) {
-        toast.success(existing ? "修改已保存" : "报名已提交");
+        if (result.is_waitlist || result.allocation_failed) toast.info(result.message);
+        else toast.success(result.message || "报名信息已保存");
         onSubmitted();
       } else {
         toast.error(result.message || (existing ? "修改失败" : "报名失败"));
@@ -644,6 +632,8 @@ function FillDialog({
         className="max-w-2xl"
       >
         <div className="space-y-4">
+          <RegistrationCapacity capacity={questionnaire} choices={sessionChoices}
+            reasons={existing ? [] : predictedBlockers(questionnaire, sessionChoices)} label="按当前名额，提交后将候补"/>
           <RegistrationFields slots={slots} choices={sessionChoices} onChoices={changeSlots}
             categories={recordCategories} preferences={preferences} onPreferences={setPreferences}/>
           <QuestionDocument body={bodyOf(questionnaire)} questions={questionnaire.custom_questions ?? []} answers={answers}

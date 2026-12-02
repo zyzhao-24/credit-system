@@ -165,8 +165,18 @@ export interface TemplateSnapshot {
   body?: QuestionnaireBody;
 }
 
-export interface AvailableQuestionnaire {
+export type CapacityReason = "total_full" | "choices_full";
+
+export interface StudentCapacity {
   sessions: RegistrationSlot[];
+  max_participants: number;
+  assigned_count: number;
+  allocation_reasons: CapacityReason[];
+}
+
+export interface AvailableQuestionnaire extends StudentCapacity {
+  session_choices: string[];
+  absent: boolean;
   allocation_failed?: boolean;
   allocation_pending?: boolean;
   needs_session_choices?: boolean;
@@ -180,7 +190,6 @@ export interface AvailableQuestionnaire {
   record_categories?: string[];
   start_time: string;
   end_time: string;
-  max_participants: number;
   response_count: number;
   is_registered: boolean;
   my_rank: number;
@@ -191,7 +200,7 @@ export interface AvailableQuestionnaire {
   body?: QuestionnaireBody;
 }
 
-export interface MyRegistration {
+export interface MyRegistration extends StudentCapacity {
   category_preferences: string[];
   assigned_session: string;
   allocation_failed: boolean;
@@ -218,7 +227,6 @@ export interface MyRegistration {
   is_ended: boolean;
   questionnaire_title: string;
   activity_name: string;
-  max_participants: number;
   /** 签到是否开启（管理员在问卷详情页开关） */
   checkin_open: boolean;
   checked_in_at: string;

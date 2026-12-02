@@ -116,7 +116,7 @@ def test_sessions_freeze_and_backfill(app, database, seed_legacy_payload, minima
     before = records()
     assert before["1002"]["assigned_session"] == "A"
     assert before["1001"]["assigned_session"] == "B"
-    assert before["1003"]["allocation_failed"]
+    assert before["1003"]["is_waitlist"] and not before["1003"]["allocation_failed"]
     t.end_time = now-timedelta(seconds=1)
     database.session.commit()
     # A late batch can be the first request after the cutoff.
@@ -209,4 +209,4 @@ def test_missing_session_choices_keep_original_priority(app, database, seed_lega
     assert client.put(f"/api/admin/questionnaire/response/{rid}", headers=headers, json={"session_choices":["a"]}).json["success"]
     after = roster()
     assert after["1001"]["submit_time"] == before["1001"]["submit_time"]
-    assert after["1001"]["assigned_session"] == "A" and after["1002"]["allocation_failed"]
+    assert after["1001"]["assigned_session"] == "A" and after["1002"]["is_waitlist"]

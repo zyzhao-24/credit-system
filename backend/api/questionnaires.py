@@ -18,7 +18,6 @@ from backend.models import (
 )
 from backend.services.questionnaires import (
     bound_record,
-    generate_checkin_code,
     record_categories,
     category_order,
     template_body,
@@ -30,12 +29,13 @@ from backend.services.questionnaires import (
     validate_answers,
 )
 from backend.services.students import registration_profile_complete
-from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write, session_counts, settle_for_read
+from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write, settle_for_read
 from backend.services.ranking import (
     active_rank_map,
     format_datetime,
     response_payload,
     response_status,
+    student_capacity,
 )
 
 
@@ -83,11 +83,12 @@ def available_questionnaires():
                 "record_categories": categories,
                 "start_time": format_datetime(template.start_time),
                 "end_time": format_datetime(template.end_time),
-                "sessions": session_counts(template),
-                "max_participants": template.max_participants,
+                **student_capacity(template, mine, my_status),
                 "response_count": count,
                 "is_registered": mine is not None,
                 "my_rank": rank,
+                "session_choices": my_status.get("session_choices", []),
+                "absent": my_status.get("absent", False),
                 "is_waitlist": my_status.get("is_waitlist", False),
                 "allocation_pending": my_status.get("allocation_pending", False),
                 "allocation_failed": my_status.get("allocation_failed", False),
@@ -121,13 +122,27 @@ def my_registrations():
             {
                 "questionnaire_title": template.title,
                 "activity_name": _activity_name(template.activity_id),
-                "max_participants": template.max_participants,
+                **student_capacity(template, response, payload),
                 # 签到是否开启（学生据此显示签到入口）
                 "checkin_open": checkin_enabled(template, response),
             }
         )
         registrations.append(payload)
     return jsonify({"success": True, "registrations": registrations})
+
+
+def _submission_result(template, response, now):
+    status = response_status(response, template, now=now)
+    capacity = student_capacity(template, response, status)
+    reasons = {"total_full": "活动总名额已满", "choices_full": "所选场次均已满"}
+    if status["is_waitlist"] or status["allocation_failed"]:
+        label = "已进入候补" if status["is_waitlist"] else "报名失败"
+        message = "；".join([label, *(reasons[r] for r in capacity["allocation_reasons"])])
+    elif status["is_selected"]:
+        message = f"报名成功，已分配至{status['assigned_session']}"
+    else:
+        message = "报名信息已保存"
+    return jsonify(success=True, message=message, **status, **capacity)
 
 
 @questionnaires_bp.post("/api/student/questionnaire/submit")
@@ -207,16 +222,12 @@ def submit_questionnaire():
         target.category_preferences = preferences
         db.session.flush()
         changed(template, now)
-        # 签到开启期间的新报名（含取消后重报）：名额内自动补发一次性签到码；
-        # 候补默认不发码，需要时由管理员逐人生成
-        if checkin_enabled(template, target) and not target.checked_in_at:
-            if response_status(target, template)["is_selected"]:
-                target.checkin_code = generate_checkin_code(template.questionnaire_id)
+        result = _submission_result(template, target, now)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         return _error("您已报名此问卷")
-    return jsonify({"success": True, "message": "报名成功"})
+    return result
 
 
 @questionnaires_bp.put("/api/student/questionnaire/update/<response_id>")
@@ -262,8 +273,9 @@ def update_questionnaire_response(response_id: str):
     response.session_choices = session_choices
     response.category_preferences = preferences
     changed(template, now)
+    result = _submission_result(template, response, now)
     db.session.commit()
-    return jsonify({"success": True, "message": "修改成功"})
+    return result
 
 
 @questionnaires_bp.post("/api/student/questionnaire/cancel/<response_id>")

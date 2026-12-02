@@ -79,7 +79,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
 
     mine2 = client.get("/api/student/questionnaires/my_registrations", headers={"Authorization": student2}).get_json()["registrations"][0]
     assert mine2["rank"] == 2
-    assert mine2["allocation_failed"] is True
+    assert mine2["is_waitlist"] and not mine2["allocation_failed"]
 
     responses = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}", headers={"Authorization": system}
@@ -102,7 +102,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
     assert resubmitted.get_json()["success"] is True
     mine1 = client.get("/api/student/questionnaires/my_registrations", headers={"Authorization": student1}).get_json()["registrations"][0]
     assert mine1["rank"] == 2
-    assert mine1["allocation_failed"] is True
+    assert mine1["is_waitlist"] and not mine1["allocation_failed"]
 
     exported = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}/export",
@@ -122,7 +122,7 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
     assert "备注" in header  # 问卷题目答案各一列
     statuses = [row[7] for row in sheet.iter_rows(min_row=2, values_only=True)]
     # 取消后重新提交会重新激活，导出时应为候补 + 成功
-    assert "失败" in statuses and "成功" in statuses
+    assert "候补" in statuses and "成功" in statuses
 
 
 def test_standalone_questionnaire_and_snapshot(app, database, seed_legacy_payload, minimal_payload, login):
@@ -1044,7 +1044,7 @@ def test_checkin_flow(app, database, seed_legacy_payload, minimal_payload, login
         f"/api/admin/questionnaire/responses/{qid}", headers={"Authorization": editor}
     ).get_json()["responses"]
     r4 = next(r for r in responses if r["student_id"] == "1004")
-    assert r4["allocation_failed"] is True and r4["checkin_code"] == ""
+    assert r4["is_waitlist"] is True and r4["checkin_code"] == ""
     gen4 = client.post(
         f"/api/admin/questionnaire/response/{r4['response_id']}/checkin/code",
         headers={"Authorization": editor},
