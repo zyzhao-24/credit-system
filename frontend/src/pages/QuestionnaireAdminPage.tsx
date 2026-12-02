@@ -6,7 +6,6 @@ import QRCode from "react-qr-code";
 import { downloadFile, errorMessage } from "@/api/client";
 import {
   cancelCheckin,
-  cancelAdminRegistration,
   closeCheckin,
   confirmCheckin,
   deleteQuestionnaireTemplate,
@@ -583,13 +582,6 @@ function TemplateDetailView({
                           恢复
                         </Button>
                       ) : null}
-                      {response.status === "active" && !response.checked_in_at && <Button size="sm" variant="secondary" onClick={async () => {
-                        try {
-                          const result = await cancelAdminRegistration(response.response_id);
-                          if (result.success) { toast.success("报名已撤销"); loadResponses(); onChanged(); }
-                          else toast.error(result.message || "撤销失败");
-                        } catch (error) { toast.error(errorMessage(error, "撤销失败")); }
-                      }}>撤销报名</Button>}
                       <Button size="sm" variant="danger" onClick={() => setDeleteTarget(response)}>
                         删除
                       </Button>
@@ -705,6 +697,11 @@ function ResponseDetailDialog({
   const questions =
     response?.template_snapshot?.custom_questions ?? template.custom_questions ?? [];
   const snapshotTitle = response?.template_snapshot?.title;
+  const snapshotSlots = response?.template_snapshot?.sessions;
+  const choiceLabels = response?.session_choices.map((id, i) => {
+    const slot = snapshotSlots?.find(s => s.id === id);
+    return slot ? slotLabel(slot) : response.session_choice_names[i];
+  }) ?? [];
 
   return (
     <Dialog open={response !== null} onOpenChange={onOpenChange}>
@@ -802,7 +799,7 @@ function ResponseDetailDialog({
                       template.questionnaire_type === "standalone" ? "" : template.activity_name,
                     record_name:
                       response.template_snapshot?.record_name ?? template.record_name ?? "",
-                    session: response.session_choice_names.join(" → ") || (template.sessions.some(s => s.name) ? "待补场次" : "未命名场次"),
+                    session: choiceLabels.join(" → ") || (template.sessions.some(s => s.name) ? "待补场次" : "未命名场次"),
                     category: response.category_preferences.join(" → ") || response.intended_category,
                   },
                   questions,

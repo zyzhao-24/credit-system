@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { BatchTsvDialog } from "@/components/BatchTsvDialog";
+import { BatchXlsxDialog } from "@/components/BatchXlsxDialog";
 import { FileDown } from "lucide-react";
 import { downloadFile, errorMessage } from "@/api/client";
 import {
@@ -321,13 +321,13 @@ function BatchStudentDialog({
 
   return (
     <>
-      {open && <BatchTsvDialog title="批量导入学生" endpoint="/api/admin/students/batch"
+      {open && <BatchXlsxDialog title="批量导入学生" endpoint="/api/admin/students/batch"
         onClose={() => onOpenChange(false)} onApplied={result => {
           if (result.generated_passwords?.length) setGenerated(result.generated_passwords);
           onDone();
         }}>
         <p>按学号建档或更新。新增需姓名，未填密码时生成随机初始密码；更新时空白字段保留原值。</p>
-      </BatchTsvDialog>}
+      </BatchXlsxDialog>}
       <Dialog open={generated.length > 0} onOpenChange={(o) => !o && setGenerated([])}>
         <DialogContent title="随机初始密码（仅显示一次）" className="max-w-[480px]">
           <p className="text-[13px] text-danger -mt-2 mb-3 leading-relaxed">

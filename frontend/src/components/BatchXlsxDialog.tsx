@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { downloadFile, errorMessage } from "@/api/client";
-import { uploadBatchTsv } from "@/api/service";
+import { uploadBatchXlsx } from "@/api/service";
 import type { BatchImportResult } from "@/api/types";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent } from "./ui/dialog";
 import { Input } from "./ui/input";
 
-export function BatchTsvDialog({ title, endpoint, selectedIds, children, onApplied, onClose }: {
+export function BatchXlsxDialog({ title, endpoint, selectedIds, children, onApplied, onClose }: {
   title: string;
   endpoint: string;
   selectedIds?: string[];
@@ -22,7 +22,7 @@ export function BatchTsvDialog({ title, endpoint, selectedIds, children, onAppli
 
   const download = async () => {
     try {
-      await downloadFile(endpoint + "/template", title + ".tsv", selectedIds ? {student_ids:selectedIds} : undefined);
+      await downloadFile(endpoint + "/template", title + ".xlsx", selectedIds ? {student_ids:selectedIds} : undefined);
     } catch (error) {
       setErrors([errorMessage(error, "下载模板失败")]);
     }
@@ -32,7 +32,7 @@ export function BatchTsvDialog({ title, endpoint, selectedIds, children, onAppli
     setBusy(true);
     setErrors([]);
     try {
-      const result = await uploadBatchTsv(endpoint, file, selectedIds);
+      const result = await uploadBatchXlsx(endpoint, file, selectedIds);
       if (!result.success) {
         setErrors([result.message || "导入失败"]);
         return;
@@ -55,13 +55,13 @@ export function BatchTsvDialog({ title, endpoint, selectedIds, children, onAppli
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent title={title}>
-      <Button variant="secondary" disabled={busy} onClick={download}>下载 TSV 模板</Button>
+      <Button variant="secondary" disabled={busy} onClick={download}>下载 XLSX 模板</Button>
       <div className="my-3 space-y-1 text-sm text-slate-600">
         {children}
-        <p>从第二行填写，保留全部表头、列顺序和空列。用 Excel 打开时将学号列设为文本，保存为制表符分隔的 .tsv 文件。</p>
+        <p>从第二行填写，保留全部表头、列顺序和空列。学号列已设为文本，填写后直接保存为 .xlsx 文件。</p>
       </div>
-      <label className="block text-sm font-medium">填写好的 TSV 文件
-        <Input key={inputKey} type="file" accept=".tsv" disabled={busy} onChange={e => {setFile(e.target.files?.[0]); setErrors([]);}}/>
+      <label className="block text-sm font-medium">填写好的 XLSX 文件
+        <Input key={inputKey} type="file" accept=".xlsx" disabled={busy} onChange={e => {setFile(e.target.files?.[0]); setErrors([]);}}/>
       </label>
       {errors.length > 0 && <ul role="alert" className="mt-3 max-h-32 overflow-auto text-sm text-danger">
         {errors.map((error, i) => <li key={i}>{error}</li>)}

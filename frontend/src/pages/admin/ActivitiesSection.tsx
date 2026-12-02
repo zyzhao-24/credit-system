@@ -1,5 +1,4 @@
-import { BatchTsvDialog } from "@/components/BatchTsvDialog";
-import { ActivitySessionEditor } from "@/components/ActivitySessionEditor";
+import { BatchXlsxDialog } from "@/components/BatchXlsxDialog";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage } from "@/api/client";
@@ -196,7 +195,6 @@ function AddActivityDialog({
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
-  const [config, setConfig] = useState<{slots:AdminActivity["sessions"]}>(() => ({slots:[{id:crypto.randomUUID(),name:"", time:"", record_id:"", capacity:0}]}));
   const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
 
   const submit = async () => {
@@ -206,7 +204,6 @@ function AddActivityDialog({
     }
     try {
       const result = await createActivity({
-        sessions: config.slots,
         name: name.trim(),
         department: selectedDepartments.join(", "),
       });
@@ -214,7 +211,6 @@ function AddActivityDialog({
         toast.success("创建成功，请在记录列表中为记录设置学分类别");
         onOpenChange(false);
         setName("");
-        setConfig({slots:[{id:crypto.randomUUID(),name:"", time:"",record_id:"",capacity:0}]});
         setSelectedDepartments([]);
         onDone();
       } else {
@@ -231,7 +227,6 @@ function AddActivityDialog({
         <Field label="活动名称" required>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <ActivitySessionEditor value={config} onChange={setConfig}/>
         <Field label="负责部门（可多选）">
           <CheckboxGroup
             options={departments}
@@ -275,7 +270,6 @@ function ActivityRecordsView({
   const [records, setRecords] = useState<AdminRecord[] | null>(null);
   const [recordSearch, setRecordSearch] = useState("");
   const [addRecordOpen, setAddRecordOpen] = useState(false);
-  const [sessionDraft, setSessionDraft] = useState<{slots:AdminActivity["sessions"]} | null>(null);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [editTarget, setEditTarget] = useState<AdminRecord | null>(null);
@@ -308,7 +302,6 @@ function ActivityRecordsView({
         <div className="ml-auto flex flex-wrap gap-2">
           {activity.can_edit ? (
             <>
-              <Button size="sm" variant="secondary" onClick={() => setSessionDraft({slots:activity.sessions})}>管理场次</Button>
               <Button size="sm" onClick={() => setAddRecordOpen(true)}>
                 添加记录
               </Button>
@@ -349,16 +342,6 @@ function ActivityRecordsView({
 
       <div className="mb-2 flex items-center justify-between gap-2">
         <h4 className="font-medium">记录列表</h4>
-        {sessionDraft && <Dialog open onOpenChange={open => !open && setSessionDraft(null)}><DialogContent title="管理活动场次">
-          <ActivitySessionEditor value={sessionDraft} onChange={setSessionDraft} records={records ?? []}/>
-          <Button onClick={async () => {
-            try {
-              const r = await updateActivity({activity_id:activity.activity_id,sessions:sessionDraft.slots});
-              if (!r.success) return toast.error(r.message || "保存失败");
-              setSessionDraft(null); onChanged(); toast.success("活动场次已更新");
-            } catch (error) { toast.error(errorMessage(error, "保存失败")); }
-          }}>保存场次</Button>
-        </DialogContent></Dialog>}
         <Input
           value={recordSearch}
           onChange={(e) => setRecordSearch(e.target.value)}
@@ -1000,7 +983,7 @@ function RecordDetailDialog({
             prefill={entryPrefill}
             onDone={load}
           />}
-          {(batchAddOpen || batchCheckinOpen || batchUpdateOpen) && <BatchTsvDialog
+          {(batchAddOpen || batchCheckinOpen || batchUpdateOpen) && <BatchXlsxDialog
             title={batchUpdateOpen ? "批量修改选中条目" : batchCheckinOpen ? "批量录入已签到学生" : "批量录入学分"}
             endpoint={`/api/admin/records/${recordId}/batch/${batchUpdateOpen ? "update" : batchCheckinOpen ? "checkin" : "add"}`}
             selectedIds={batchUpdateOpen ? selectedIds : undefined}
@@ -1009,7 +992,7 @@ function RecordDetailDialog({
             <p>{batchUpdateOpen ? "模板已预填选中条目的原值。只填写新学分或新类别，空白保留原值。" :
               batchCheckinOpen ? "模板已预填当前已签到且未录分的学生。填写学分的行才会录入，类别留空默认全选。" :
               "每行填写学号或姓名、学分。姓名相同的学生均会匹配；类别留空默认全选。"} 多个类别请用顿号分隔。</p>
-          </BatchTsvDialog>}
+          </BatchXlsxDialog>}
           <EditEntryDialog
             target={editTarget}
             onOpenChange={(open) => !open && setEditTarget(null)}

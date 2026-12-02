@@ -4,8 +4,15 @@
 这里只保留活动问卷模板与报名响应。
 """
 
+from uuid import uuid4
+
 from backend.extensions import db
 from backend.models.private_fields import EnrollmentField
+
+
+def _initial_sessions(context):
+    return [{"id": str(uuid4()), "name": "", "time": "", "capacity": 0,
+             "record_id": context.get_current_parameters().get("record_id") or ""}]
 
 
 class ActivityQuestionnaire(db.Model):
@@ -40,12 +47,13 @@ class ActivityQuestionnaire(db.Model):
     # {"type":"question","question_id":...} 片段的有序混排；题目嵌入文字流中。
     # 旧数据为 NULL，读取时按题目顺序合成（见 services.questionnaires.synthesize_body）
     body = db.Column(db.JSON, nullable=True)
-    # 模板版本：题目或标题每次修改时 +1，提交记录绑定提交时的版本
+    # 模板版本：仅题目实质变化时 +1，提交记录绑定提交时的版本
     version = db.Column(db.Integer, nullable=False, default=1)
     # 现场签到：管理员开启后每位报名者分配独立的一次性签到码（见响应表），关闭后清空
     checkin_open = db.Column(db.Boolean, nullable=False, default=False)
     # 已废弃：早期版本的全问卷共享签到码，现为每人一码，此列仅留作历史兼容
     checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
+    sessions = db.Column(db.JSON(none_as_null=True), nullable=True, default=_initial_sessions)
     archived_session_config = db.Column(db.JSON, nullable=True)
     open_sessions = db.Column(db.JSON, nullable=True, default=list)
     sessions_locked = db.Column(db.Boolean, nullable=False, default=False)

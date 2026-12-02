@@ -1,4 +1,4 @@
-from tsv_upload import post_registrations
+from xlsx_upload import post_registrations
 from datetime import timedelta
 
 from backend.models import Activity, ActivityQuestionnaire, QuestionnaireResponse, Student
@@ -27,14 +27,17 @@ def test_slot_ids_categories_checkin_and_manual_credit_defaults(app, database, s
     database.session.commit()
     slots = [{"id":sid, "name":name, "time":"2026-12-05T09:00", "record_id":rid, "capacity":0}
              for sid,name,rid in [("A","上午","record-1"),("B","下午","rec-2")]]
-    def save_slots():
-        return client.put("/api/admin/activities", headers=admin, json={"activity_id":"activity-1","sessions":slots}).json
-    assert save_slots()["success"]
     now = questionnaire_now()
-    q = ActivityQuestionnaire(questionnaire_id="test-slots", activity_id="activity-1", title="场次",
+    definition = {"title":"场次", "activity_id":"activity-1", "sessions":slots, "custom_questions":[],
+                  "start_time":(now-timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+                  "end_time":(now+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")}
+    def save_slots():
+        return client.put("/api/admin/questionnaire/template/test-slots", headers=admin, json=definition).json
+    q = ActivityQuestionnaire(questionnaire_id="test-slots", activity_id="activity-1", title="场次", sessions=slots,
                               start_time=now-timedelta(hours=1),end_time=now+timedelta(hours=1))
     database.session.add(q)
     database.session.commit()
+    assert not client.put("/api/admin/activities", headers=admin, json={"activity_id":"activity-1","sessions":slots}).json["success"]
     def submit(h, choices, prefs):
         return client.post("/api/student/questionnaire/submit", headers=h, json={
             "questionnaire_id":"test-slots","session_choices":choices,"category_preferences":prefs}).json
@@ -61,22 +64,24 @@ def test_slot_ids_categories_checkin_and_manual_credit_defaults(app, database, s
     assert "intended_category" not in suggested
     entry = client.post("/api/admin/entries",headers=admin,json={"record_id":"rec-2","student_id":"1002","credits":1}).json
     assert database.session.get(Entry,entry["entry_id"]).categories == list(r2.categories)
-    # A later questionnaire for this activity sees the existing seats and
-    # shares the check-in gate for the same slot ID.
+    # Reusing option IDs on another questionnaire must not share seats or check-in gates.
     assert client.put("/api/admin/questionnaire/update", headers=admin, json={
         "questionnaire_id":"test-slots", "status":"closed"}).json["success"]
     slots[0]["capacity"] = 1
-    assert save_slots()["success"]
     other = client.post("/api/admin/questionnaire/create_template", headers=admin, json={
-        "activity_id":"activity-1","title":"补充报名","start_time":q.start_time.strftime("%Y-%m-%dT%H:%M"),
+        "activity_id":"activity-1","title":"补充报名","sessions":slots,"start_time":q.start_time.strftime("%Y-%m-%dT%H:%M"),
         "end_time":q.end_time.strftime("%Y-%m-%dT%H:%M")}).json["questionnaire_id"]
     database.session.add(Student(student_id="1009", name="补录", phone="13800000009",wechat="t",password_hash="unused"))
     database.session.commit()
     bulk = f"/api/admin/questionnaire/{other}/registrations/batch"
-    assert not post_registrations(client, bulk, headers=admin, rows=[{"student_id":"1002"}]).json["success"]
+    assert post_registrations(client, bulk, headers=admin, rows=[{"student_id":"1002","session_choices":["B"]}]).json["success"]
     assert post_registrations(client, bulk, headers=admin, rows=[{"student_id":"1009","session_choices":["A"]}]).json["success"]
-    row = client.get(f"/api/admin/questionnaire/responses/{other}",headers=admin).json["responses"][0]
-    assert row["allocation_failed"]
+    rows = client.get(f"/api/admin/questionnaire/responses/{other}", headers=admin).json["responses"]
+    assert {r["assigned_session_id"] for r in rows} == {"A","B"}
+    assert not any(r["checkin_code"] for r in rows)
+    assert checkin("open","A")["success"]
+    assert not any(r["checkin_code"] for r in client.get(f"/api/admin/questionnaire/responses/{other}",headers=admin).json["responses"])
+
 
 
 def test_sessions_freeze_and_backfill(app, database, seed_legacy_payload, minimal_payload, login):
@@ -92,7 +97,7 @@ def test_sessions_freeze_and_backfill(app, database, seed_legacy_payload, minima
                 "end_time": (now+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
                 "activity_id":"activity-1","record_id":"record-1","custom_questions":[]}
     config = {"slots":[{"id":"a","name":"A","capacity":1,"record_id":"record-1"},{"id":"b","name":"B","capacity":1,"record_id":"record-1"}]}
-    assert client.put("/api/admin/activities", headers=admin, json={"activity_id":"activity-1","sessions":config["slots"]}).json["success"]
+    template["sessions"] = config["slots"]
     qid = client.post("/api/admin/questionnaire/create_template", headers=admin, json=template).json["questionnaire_id"]
     base = f"/api/admin/questionnaire/{qid}/registrations/batch"
     def row(sid, choices):
@@ -120,7 +125,8 @@ def test_sessions_freeze_and_backfill(app, database, seed_legacy_payload, minima
     assert after["1004"]["submit_time"] > early.replace("T", " ")
     assert after["1002"]["assigned_session"] == "A" and after["1001"]["assigned_session"] == "B"
     cancel = f'/api/admin/questionnaire/response/{after["1002"]["response_id"]}/cancel'
-    assert client.post(cancel, headers=admin).json["success"]
+    assert client.post(cancel, headers=admin).status_code in (404,405)
+    assert client.delete(cancel.removesuffix("/cancel"), headers=admin).json["success"]
     after = records()
     assert after["1001"]["assigned_session"] == "B"
     assert not after["1003"]["assigned_session"] and not after["1004"]["assigned_session"]
@@ -164,11 +170,11 @@ def test_legacy_session_question_migration_is_idempotent(app, database, seed_leg
                          submit_time=now-timedelta(days=2),template_snapshot={"custom_questions":[question]}))
     database.session.flush()
     database.session.execute(text("UPDATE activities SET sessions=NULL WHERE activity_id='activity-1'"))
-    database.session.execute(text("UPDATE activity_questionnaires SET open_sessions=NULL WHERE questionnaire_id='old'"))
+    database.session.execute(text("UPDATE activity_questionnaires SET sessions=NULL, open_sessions=NULL WHERE questionnaire_id='old'"))
     database.session.commit()
     _ensure_schema(app)
     database.session.expire_all()
-    slots = database.session.get(Activity,"activity-1").sessions
+    slots = template.sessions
     assert len(slots) == 2 and all(set(s) == {"id","time","name","record_id","capacity"} for s in slots)
     ids = [s["id"] for s in slots]
     row = QuestionnaireResponse.query.filter_by(response_id="old-row").one()
@@ -186,8 +192,8 @@ def test_missing_session_choices_keep_original_priority(app, database, seed_lega
     client = app.test_client()
     headers = {"Authorization": login("system", "adminpass", "admin")}
     now = questionnaire_now()
-    database.session.get(Activity,"activity-1").sessions = [{"id":"a","name":"A","capacity":1,"record_id":"record-1"},{"id":"b","name":"B","capacity":1,"record_id":"record-1"}]
-    q = ActivityQuestionnaire(questionnaire_id="multi", activity_id="activity-1", title="两场", status="active",
+    slots = [{"id":"a","name":"A","capacity":1,"record_id":"record-1"},{"id":"b","name":"B","capacity":1,"record_id":"record-1"}]
+    q = ActivityQuestionnaire(questionnaire_id="multi", activity_id="activity-1", sessions=slots, title="两场", status="active",
                               start_time=now-timedelta(hours=2), end_time=now+timedelta(hours=1))
     database.session.add(q)
     database.session.commit()

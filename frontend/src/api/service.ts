@@ -2,7 +2,7 @@ import { api } from "./client";
 import type {
   AdminAccount,
   AdminActivity,
-  ActivitySlot,
+  QuestionnaireSlot,
   AdminCategory,
   AdminOtpBundle,
   AdminQuestionnaire,
@@ -271,7 +271,7 @@ export async function deleteStudent(studentId: string): Promise<BasicResponse> {
   return data;
 }
 
-export async function uploadBatchTsv(path: string, file: File, selectedIds?: string[]): Promise<BatchImportResult> {
+export async function uploadBatchXlsx(path: string, file: File, selectedIds?: string[]): Promise<BatchImportResult> {
   const form = new FormData();
   form.append("file", file);
   if (selectedIds) form.append("student_ids", JSON.stringify(selectedIds));
@@ -454,7 +454,6 @@ export async function getAdminActivities(): Promise<{
 }
 
 export async function createActivity(payload: {
-  sessions?: ActivitySlot[];
   name: string;
   department: string;
 }): Promise<BasicResponse> {
@@ -463,7 +462,6 @@ export async function createActivity(payload: {
 }
 
 export async function updateActivity(payload: {
-  sessions?: ActivitySlot[];
   activity_id: string;
   department?: string;
   allowed_editors?: string[];
@@ -599,6 +597,7 @@ export async function createQuestionnaireTemplate(payload: {
   start_time: string;
   end_time: string;
   max_participants: number;
+  sessions: QuestionnaireSlot[];
   custom_questions: CustomQuestion[];
   body?: QuestionnaireBody;
 }): Promise<BasicResponse & { questionnaire_id?: string }> {
@@ -617,6 +616,7 @@ export async function updateQuestionnaireTemplate(
     end_time: string;
     max_participants: number;
     record_id?: string;
+    sessions: QuestionnaireSlot[];
     custom_questions: CustomQuestion[];
     body?: QuestionnaireBody;
   },
@@ -640,10 +640,6 @@ export async function getQuestionnaireResponses(
 ): Promise<{ success: boolean; responses: AdminResponse[]; message?: string }> {
   const { data } = await api.get(`/api/admin/questionnaire/responses/${questionnaireId}`);
   return data;
-}
-
-export async function cancelAdminRegistration(id: string): Promise<BasicResponse> {
-  return (await api.post<BasicResponse>(`/api/admin/questionnaire/response/${id}/cancel`)).data;
 }
 
 export async function updateResponse(

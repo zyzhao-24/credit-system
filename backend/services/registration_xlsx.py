@@ -1,6 +1,6 @@
 """Map current questionnaire columns to the existing registration payload."""
 
-from backend.services.batch_tsv import list_value
+from backend.services.batch_xlsx import list_value
 from backend.services.questionnaires import record_categories
 from backend.services.session_allocation import session_config
 
@@ -8,7 +8,7 @@ from backend.services.session_allocation import session_config
 def registration_columns(template):
     columns = [("学号", "student_id", None), ("报名时间", "submit_time", None)]
     config = session_config(template)
-    for slot in config["slots"] if config else []:
+    for slot in config["slots"] if config and len(config["slots"]) > 1 else []:
         label = " ".join((slot["name"] or "未命名场次").split())
         columns.append((f"场次顺位：{label} [{slot['id']}]", "slot", slot["id"]))
     for category in record_categories(template):

@@ -1,6 +1,6 @@
 """Administration API and authorization regression tests."""
 
-from tsv_upload import downloaded, tsv_file
+from xlsx_upload import downloaded, xlsx_file
 from backend.models import Admin, Student
 from backend.services.otp_service import has_totp
 from backend.utils.passwords import client_password_digest
@@ -134,7 +134,7 @@ def test_batch_import_does_not_reset_existing_password(app, database, seed_legac
 
     response = client.post(
         "/api/admin/students/batch",
-        data={"file": tsv_file(downloaded(client, "/api/admin/students/batch", {"Authorization":token})[0],
+        data={"file": xlsx_file(downloaded(client, "/api/admin/students/batch", {"Authorization":token})[0],
                                [["1001","改名学生","","","",""],["2002","新学生","","","",""]])},
         headers={"Authorization": token},
     )
@@ -222,7 +222,7 @@ def test_record_detail_and_batch_entry_flow(app, database, seed_legacy_payload, 
 
     url = f"/api/admin/records/{record_id}/batch/add"
     batch = client.post(
-        url, data={"file":tsv_file(downloaded(client,url,{"Authorization":token})[0], [
+        url, data={"file":xlsx_file(downloaded(client,url,{"Authorization":token})[0], [
             ["测试学生二","1.5","文体活动"],["不存在姓名","1","文体活动"],["3001","2","文体活动"]])},
         headers={"Authorization": token},
     )

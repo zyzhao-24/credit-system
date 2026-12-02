@@ -17,8 +17,8 @@ from backend.models import (
     Student,
     Record,
 )
-from backend.services.batch_tsv import read_rows, template_file
-from backend.services.registration_tsv import registration_columns, registration_row
+from backend.services.batch_xlsx import read_rows, template_file
+from backend.services.registration_xlsx import registration_columns, registration_row
 from backend.services.exporters import xlsx_file_response
 from backend.services.permissions import check_activity_edit_permission
 from backend.services.questionnaires import (
@@ -34,12 +34,14 @@ from backend.services.questionnaires import (
     validate_template_window,
     registration_state,
     category_order,
+    answer_definition,
     template_snapshot,
     validate_answers,
+    datetime_answer_format,
     questionnaire_now,
     next_window_change,
 )
-from backend.services.session_allocation import changed, checkin_enabled, prepare_write, ranked_sessions, registered_elsewhere, related_templates, session_counts, session_config, settle_for_read
+from backend.services.session_allocation import changed, checkin_enabled, prepare_write, ranked_sessions, default_config, validate_config, session_counts, session_config, settle_for_read
 from backend.services.ranking import active_rank_map, format_datetime, response_payload
 from backend.services.students import PHONE_PATTERN, registration_profile_complete
 
@@ -196,9 +198,6 @@ def _remove_template(template):
     db.session.flush()
     if activity_id:
         _sync_activity_questionnaire_fields(activity_id)
-        remaining = ActivityQuestionnaire.query.filter_by(activity_id=activity_id).first()
-        if remaining:
-            changed(remaining)
     db.session.commit()
 
 
@@ -257,7 +256,14 @@ def create_template():
     if error:
         return _error(error)
 
+    config = default_config()
+    config["slots"][0]["record_id"] = record.record_id if record else ""
+    config["slots"] = data.get("sessions", config["slots"])
+    error = validate_config(config, activity_id)
+    if error:
+        return _error(error)
     template = ActivityQuestionnaire(
+        sessions=config["slots"],
         questionnaire_id=str(uuid.uuid4()),
         activity_id=activity_id,
         record_id=record.record_id if record else "",
@@ -272,10 +278,6 @@ def create_template():
         created_time=datetime.now(),
         status="active",
     )
-    if activity_id:
-        slots = {s["id"] for s in session_config(template)["slots"]}
-        template.open_sessions = sorted({key for t in related_templates(template) for key in t.open_sessions or [] if key in slots})
-        template.checkin_open = bool(template.open_sessions)
     db.session.add(template)
     try:
         db.session.flush()
@@ -296,44 +298,63 @@ def update_template(questionnaire_id: str):
         return _error("问卷不存在")
     if _forbidden(template):
         return _error("无权限操作该问卷", 403)
+    now = prepare_write(template)
     data = request.get_json(silent=True) or {}
-    title = data.get("title", "").strip()
+    title = data.get("title", template.title).strip()
     if not title:
         return _error("请输入问卷标题")
     try:
-        max_participants = int(data.get("max_participants", 0))
+        max_participants = int(data.get("max_participants", template.max_participants))
         if max_participants < 0:
             return _error("最大人数不能为负数")
     except (TypeError, ValueError):
         return _error("最大人数必须是数字")
-    start, end, error = validate_template_window(
-        data.get("start_time", "").strip(),
-        data.get("end_time", "").strip(),
-    )
+    start, end = template.start_time, template.end_time
+    if "start_time" in data or "end_time" in data:
+        start, end, error = validate_template_window(
+            data.get("start_time", format_datetime(start)).strip(), data.get("end_time", format_datetime(end)).strip()
+        )
+        if error:
+            return _error(error)
+    questions, error = normalize_custom_questions(data.get("custom_questions", template.custom_questions or []), preserve_ids=True)
     if error:
         return _error(error)
-    questions, error = normalize_custom_questions(data.get("custom_questions", []), preserve_ids=True)
+    body, error = normalize_body(data.get("body", template.body if "custom_questions" not in data else None), questions)
     if error:
         return _error(error)
-    body, error = normalize_body(data.get("body"), questions)
-    if error:
-        return _error(error)
-    record_id = data.get("record_id", "").strip()
+    record_id = data.get("record_id", template.record_id or "").strip()
     record, error = _resolve_record(template.activity_id, record_id)
     if error:
         return _error(error)
 
-    now = prepare_write(template)
     if template.sessions_locked and (template.max_participants != max_participants or template.end_time != end or template.start_time != start):
         return _error("截止后已锁定容量和时间")
-    # 标题、题目、正文或绑定记录发生变化时版本号 +1；历史提交通过快照绑定旧版本
+    old_slots = session_config(template)["slots"]
+    config = {"slots": data.get("sessions", old_slots)}
+    if "sessions" not in data and "record_id" in data and len(old_slots) == 1 and old_slots[0]["record_id"] == template.record_id:
+        config["slots"] = [{**old_slots[0], "record_id": record_id}]
+    error = validate_config(config, template.activity_id)
+    if error:
+        return _error(error)
+    slots_changed = old_slots != config["slots"]
+    if slots_changed and template.sessions_locked:
+        return _error("报名已截止，场次设置已锁定")
+    if slots_changed:
+        limits = {s["id"]: s["capacity"] for s in config["slots"]}
+        checked = {}
+        for row in QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, status="active"):
+            if any(v not in limits for v in row.session_choices or []):
+                return _error("已有报名选择该场次，请保留该场次（可以改名）")
+            if row.checked_in_at and row.assigned_session:
+                checked[row.assigned_session] = checked.get(row.assigned_session, 0) + 1
+        if any(s not in limits or (limits[s] and n > limits[s]) for s, n in checked.items()):
+            return _error("场次调整与已签到人数冲突")
+        template.open_sessions = [s for s in template.open_sessions or [] if s in limits]
+        template.checkin_open = bool(template.open_sessions)
+    template.sessions = config["slots"]
+
     new_record_id = record.record_id if record else ""
-    content_changed = (
-        title != template.title
-        or questions != (template.custom_questions or [])
-        or body != template_body(template)
-        or new_record_id != (template.record_id or "")
-    )
+    content_changed = answer_definition(template.custom_questions or [], old_slots) != answer_definition(questions, config["slots"])
     template.title = title
     template.start_time = start
     template.end_time = end
@@ -495,7 +516,9 @@ def batch_registrations(questionnaire_id):
     columns = registration_columns(template)
     header = [label for label, _, _ in columns]
     try:
-        raw_rows = read_rows(header, limit=1000)
+        date_formats = {label: ("%Y-%m-%d" if field["question_type"] == "date" else datetime_answer_format(field))
+                        for label, kind, field in columns if kind == "question" and field["question_type"] in {"date", "datetime"}}
+        raw_rows = read_rows(header, limit=1000, date_formats=date_formats)
         now = prepare_write(template)
         if _forbidden(template):
             db.session.rollback()
@@ -527,8 +550,6 @@ def batch_registrations(questionnaire_id):
         if not student or not registration_profile_complete(student):
             return invalid("学生不存在或注册问卷缺少联系方式")
         response = QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, student_id=sid).first()
-        if registered_elsewhere(template, sid):
-            return invalid("学生已通过其他问卷报名本活动")
         if response and response.status == "active":
             return invalid("学生已经报名")
         submitted = now
@@ -613,23 +634,6 @@ def update_response(response_id: str):
     return jsonify({"success": True, "message": "修改成功"})
 
 
-@admin_questionnaires_bp.post("/api/admin/questionnaire/response/<response_id>/cancel")
-@require_admin
-def cancel_registration(response_id):
-    response = QuestionnaireResponse.query.filter_by(response_id=response_id).first()
-    if response is None or _forbidden(response.questionnaire):
-        return _error("无权限操作该报名", 403)
-    template = response.questionnaire
-    now = prepare_write(template)
-    db.session.refresh(response)
-    if response.checked_in_at:
-        return _error("请先取消签到，再撤销报名")
-    response.status, response.checkin_code = "cancelled", ""
-    changed(template, now)
-    db.session.commit()
-    return jsonify(success=True, message="报名已撤销")
-
-
 @admin_questionnaires_bp.delete("/api/admin/questionnaire/response/<response_id>")
 @require_admin
 def delete_response(response_id: str):
@@ -669,12 +673,9 @@ def open_checkin(questionnaire_id: str):
         slot = (request.get_json(silent=True) or {}).get("session", names[0] if len(names) == 1 else None)
         if slot not in names:
             return _error("请选择要开启签到的活动场次")
-        assigned = 0
-        for t in related_templates(template):
-            if slot in [s["id"] for s in session_config(t)["slots"]]:
-                t.open_sessions = list(dict.fromkeys([*(t.open_sessions or []), slot]))
-                t.checkin_open = True
-                assigned += assign_checkin_codes(t)
+        template.open_sessions = list(dict.fromkeys([*(template.open_sessions or []), slot]))
+        template.checkin_open = True
+        assigned = assign_checkin_codes(template)
     else:
         template.checkin_open = True
         assigned = assign_checkin_codes(template)
@@ -699,10 +700,8 @@ def close_checkin(questionnaire_id: str):
         slot = (request.get_json(silent=True) or {}).get("session", names[0] if len(names) == 1 else None)
         if slot not in names:
             return _error("请选择要关闭签到的活动场次")
-        for t in related_templates(template):
-            t.open_sessions = [key for key in t.open_sessions or [] if key != slot]
-            t.checkin_open = bool(t.open_sessions)
-            clear_checkin_codes(t.questionnaire_id, slot)
+        template.open_sessions = [key for key in template.open_sessions or [] if key != slot]
+        clear_checkin_codes(questionnaire_id, slot)
     else:
         clear_checkin_codes(questionnaire_id)
     template.checkin_open = bool(template.open_sessions)

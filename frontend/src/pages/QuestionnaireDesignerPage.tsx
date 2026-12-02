@@ -1,3 +1,5 @@
+import { QuestionnaireSessionEditor } from "@/components/QuestionnaireSessionEditor";
+import type { QuestionnaireSlot } from "@/api/types";
 import { LetterPreview } from "@/components/LetterPreview";
 import { composeLetter, sampleAnswers } from "@/lib/letter";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -112,6 +114,7 @@ export function QuestionnaireDesignerPage() {
   // 元数据（activityId 为空即独立问卷，不再有单独的"问卷类型"）
   const [activityId, setActivityId] = useState("");
   const [records, setRecords] = useState<AdminRecord[]>([]);
+  const [slots, setSlots] = useState<QuestionnaireSlot[]>(() => [{id:crypto.randomUUID(), name:"", time:"", record_id:"", capacity:0}]);
   const [recordId, setRecordId] = useState("");
   const [title, setTitle] = useState("");
   const [startTime, setStartTime] = useState("");
@@ -158,6 +161,7 @@ export function QuestionnaireDesignerPage() {
           return;
         }
         setExisting(template);
+        setSlots(template.sessions.map(({id, name, time, record_id, capacity}) => ({id, name, time, record_id, capacity})));
         setActivityId(template.activity_id);
         setRecordId(template.record_id ?? "");
         if (template.activity_id) loadRecords(template.activity_id);
@@ -229,7 +233,7 @@ export function QuestionnaireDesignerPage() {
     () => activities.find((item) => item.activity_id === activityId)?.name ?? "",
     [activities, activityId],
   );
-  const slots = existing?.sessions ?? activities.find(a => a.activity_id === activityId)?.sessions ?? [];
+
   const boundCategories = [...new Set(slots.flatMap(s => records.find(r => r.record_id === s.record_id)?.categories ?? []))];
 
   const save = async () => {
@@ -254,6 +258,7 @@ export function QuestionnaireDesignerPage() {
         end_time: endTime,
         max_participants: parseInt(maxParticipants, 10) || 0,
         record_id: activityId ? recordId : "",
+        sessions: slots,
         custom_questions: questions,
         body,
       };
@@ -315,6 +320,7 @@ export function QuestionnaireDesignerPage() {
                 onChange={(e) => {
                   setActivityId(e.target.value);
                   setRecordId("");
+                  setSlots(prev => prev.map(s => ({...s, record_id:""})));
                   loadRecords(e.target.value);
                   applyDefaultTemplate(Boolean(e.target.value));
                 }}
@@ -331,6 +337,7 @@ export function QuestionnaireDesignerPage() {
               </Select>
             </Field>
           )}
+          <fieldset className="col-span-full" disabled={existing?.is_ended}><QuestionnaireSessionEditor value={slots} onChange={setSlots} records={records}/></fieldset>
           <Field label="问卷标题" required>
             <Input
               value={title}
@@ -377,7 +384,7 @@ export function QuestionnaireDesignerPage() {
         </div>
         {isEdit && existing ? (
           <p className="mt-2 text-xs text-[#999]">
-            修改标题、正文、题目或绑定记录后保存，版本号将 +1；学生已提交的记录仍绑定提交时的问卷版本（v
+            只有题目或有效作答选项、校验规则实质变化时，版本号才会 +1；学生已提交的记录仍绑定提交时的问卷版本（v
             {existing.version} 之前的提交不受影响）。
           </p>
         ) : null}
@@ -441,7 +448,7 @@ export function QuestionnaireDesignerPage() {
 
         {/* 文档画布：整篇直接打字编辑，支持 Markdown 与 $公式$ */}
         <div className="min-h-[420px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          {activityId && <div className="mb-4 space-y-2 rounded-lg border bg-white p-4 text-sm">
+          {slots.length > 0 && <div className="mb-4 space-y-2 rounded-lg border bg-white p-4 text-sm">
             {slots.length > 1 && <div><strong>活动场次</strong> · 按志愿排序，至少一项。{slots.map(s => s.name).join("、")}</div>}
             <div><strong>意向类别</strong> · {boundCategories.length ? "随勾选场次更新，全部排序：" + boundCategories.join("、") : "无适用类别"}</div>
           </div>}

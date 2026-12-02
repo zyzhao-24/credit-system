@@ -1,12 +1,12 @@
 import type { AdminQuestionnaireTemplate } from "@/api/types";
 import { datetimeExample, slotLabel } from "@/lib/questions";
-import { BatchTsvDialog } from "./BatchTsvDialog";
+import { BatchXlsxDialog } from "./BatchXlsxDialog";
 
 export function BatchRegistrationDialog({ template, onClose, onSaved }: {
   template: AdminQuestionnaireTemplate; onClose: () => void; onSaved: () => void;
 }) {
   const questions = template.custom_questions.filter(q => q.question_type !== "description");
-  return <BatchTsvDialog title="批量补录报名" endpoint={`/api/admin/questionnaire/${template.questionnaire_id}/registrations/batch`}
+  return <BatchXlsxDialog title="批量补录报名" endpoint={`/api/admin/questionnaire/${template.questionnaire_id}/registrations/batch`}
     onClose={onClose} onApplied={onSaved}>
     <p>问卷：{template.title}。每行一名学生，学号必填。{template.is_ended ?
       "已截止，统一按录入时间补录。" : "报名时间按北京时间填写，例如 2026-12-02 09:30；留空使用录入时间。"}</p>
@@ -19,5 +19,5 @@ export function BatchRegistrationDialog({ template, onClose, onSaved }: {
         q.options.join("、") + (["ranking","multiple_choice"].includes(q.question_type) ? "（多个值用顿号分隔，顺序即所填顺位）" : "") :
         q.question_type === "rating" ? `1 至 ${q.max_rating}` : q.question_type === "date" ? "YYYY-MM-DD" : "填写答案"}</li>)}
     </ul></details>}
-  </BatchTsvDialog>;
+  </BatchXlsxDialog>;
 }

@@ -30,7 +30,7 @@ from backend.services.questionnaires import (
     validate_answers,
 )
 from backend.services.students import registration_profile_complete
-from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, registered_elsewhere, prepare_write, session_counts, settle_for_read
+from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write, session_counts, settle_for_read
 from backend.services.ranking import (
     active_rank_map,
     format_datetime,
@@ -168,8 +168,6 @@ def submit_questionnaire():
         questionnaire_id=questionnaire_id,
         student_id=student_id,
     ).first()
-    if registered_elsewhere(template, student_id):
-        return _error("您已通过其他问卷报名本活动")
     if existing and existing.status == "active":
         return _error("您已报名此问卷")
 

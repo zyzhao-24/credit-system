@@ -6,7 +6,35 @@ from datetime import timedelta
 from backend.models import ActivityQuestionnaire, Entry, QuestionnaireResponse, Student
 from backend.services.session_allocation import session_config
 from backend.services.questionnaires import questionnaire_now
-from tsv_upload import downloaded, tsv_file
+from xlsx_upload import downloaded, xlsx_file
+
+
+def test_workbook_preserves_text_ids_and_rejects_formula_cells(app, database, seed_legacy_payload, minimal_payload, login):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    seed_legacy_payload(minimal_payload)
+    client = app.test_client()
+    headers = {"Authorization":login("system", "adminpass", "admin")}
+    url = "/api/admin/students/batch"
+    book = load_workbook(BytesIO(client.get(url + "/template", headers=headers).data))
+    sheet = book.active
+    assert sheet.column_dimensions["A"].number_format == "@"
+    sheet.append(["00042", "学生", "secret-test-password"])
+    sheet.append(["00043", "=1+1", "secret-test-password"])
+    buf = BytesIO()
+    book.save(buf)
+    buf.seek(0)
+    rejected = client.post(url, headers=headers, data={"file": (buf,"测试.xlsx")})
+    assert rejected.status_code == 400 and "第 3 行" in rejected.json["message"]
+    assert database.session.get(Student, "00042") is None
+    sheet.delete_rows(3)
+    buf = BytesIO()
+    book.save(buf)
+    book.close()
+    buf.seek(0)
+    assert client.post(url, headers=headers, data={"file":(buf,"测试.xlsx")}).json["success"]
+    assert database.session.get(Student, "00042").name == "学生"
 
 
 def test_all_batch_headers_are_exact(app, database, seed_legacy_payload, minimal_payload, login):
@@ -28,7 +56,7 @@ def test_all_batch_headers_are_exact(app, database, seed_legacy_payload, minimal
         for bad in [head[1:], head + ["附加"], [head[1],head[0],*head[2:]],
                     [" "+head[0], *head[1:]], [head[0]+" ", *head[1:]],
                     [head[0],head[0],*head[2:]], [head[0].lower()+"x", *head[1:]], head+[""]]:
-            response = client.post(url, headers=headers, data={"file":tsv_file(bad, [["1001"]])})
+            response = client.post(url, headers=headers, data={"file":xlsx_file(bad, [["1001"]])})
             assert response.status_code == 400
             assert not response.json["success"] and "表头不一致" in response.json["message"]
         assert not client.post(url, headers=headers, json={"rows":[]}).json["success"]
@@ -46,7 +74,7 @@ def test_selected_update_roundtrip_and_stale_original(app, database, seed_legacy
     first[-2] = "3.5"
     second[-1] = "文体活动"
     def upload(selected):
-        return client.post(url, headers=headers, data={"file":tsv_file(header,rows),
+        return client.post(url, headers=headers, data={"file":xlsx_file(header,rows),
                            "student_ids": json.dumps(selected)}).json
     assert not upload(["1002"])["success"]
     result = upload(["1001"])
@@ -56,7 +84,7 @@ def test_selected_update_roundtrip_and_stale_original(app, database, seed_legacy
     assert not upload(["1001"])["success"]
 
 
-def test_registration_question_columns_and_utf16(app, database, seed_legacy_payload, minimal_payload, login):
+def test_registration_question_columns_and_excel_datetime(app, database, seed_legacy_payload, minimal_payload, login):
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     headers = {"Authorization": login("system", "adminpass", "admin")}
@@ -69,11 +97,11 @@ def test_registration_question_columns_and_utf16(app, database, seed_legacy_payl
     database.session.commit()
     url = "/api/admin/questionnaire/survey/registrations/batch"
     head, = downloaded(client,url,headers)
-    assert client.post(url, headers=headers, data={"file":tsv_file(head,[["1002","","B、A"]],"utf-16")}).json["success"]
+    assert client.post(url, headers=headers, data={"file":xlsx_file(head,[["1002",now.replace(microsecond=0),"B、A"]])}).json["success"]
     assert QuestionnaireResponse.query.filter_by(student_id="1002").one().custom_answers == {"q1":{"answer":["B","A"]}}
     q.custom_questions = [{**q.custom_questions[0],"question_id":"q2"}]
     database.session.commit()
-    result = client.post(url, headers=headers, data={"file":tsv_file(head,[["1001","","A、B"]])}).json
+    result = client.post(url, headers=headers, data={"file":xlsx_file(head,[["1001","","A、B"]])}).json
     assert not result["success"] and "表头不一致" in result["message"]
 
 
@@ -97,7 +125,7 @@ def test_checked_in_import_rechecks_eligibility(app, database, seed_legacy_paylo
     assert row[:2] == ["1002",student.name]
     row[2] = "2.5"
     def upload():
-        return client.post(url, headers=headers, data={"file":tsv_file(head,[row])}).json
+        return client.post(url, headers=headers, data={"file":xlsx_file(head,[row])}).json
     registration.checked_in_at = None
     database.session.commit()
     assert not upload()["success"]

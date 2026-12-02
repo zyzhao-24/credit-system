@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.auth.decorators import require_admin, require_system_admin
 from backend.extensions import db
 from backend.models import Student
-from backend.services.batch_tsv import STUDENT_HEADER, read_rows, template_file
+from backend.services.batch_xlsx import STUDENT_HEADER, read_rows, template_file
 from backend.services.exporters import xlsx_file_response
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.otp_service import clear_totp, has_totp, revoke_trusted_devices

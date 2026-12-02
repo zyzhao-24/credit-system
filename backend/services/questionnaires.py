@@ -68,7 +68,7 @@ def normalize_custom_questions(questions: list[dict[str, Any]], preserve_ids: bo
         question["order"] = index + 1
         question_type = question.get("question_type")
         if question_type == "sessions":
-            return None, "请在活动管理中配置场次，再将场次信息字段插入正文"
+            return None, "请在问卷设计的场次设置中配置，再将场次信息字段插入正文"
         if question_type not in QUESTION_TYPES:
             return None, f"题目{index + 1}类型无效"
         if not question.get("question_text"):
@@ -345,8 +345,44 @@ def category_order(template, data, choices=None, *, allow_missing=False):
     return requested[0] if requested else "", requested, None
 
 
+def answer_definition(questions, slots):
+    """Compare prompts and accepted answers, independently of document layout."""
+    normalized, _ = normalize_custom_questions(questions or [])
+    definitions = {}
+    for q in normalized if normalized is not None else questions:
+        kind = q.get("question_type")
+        if kind == "description":
+            continue
+        rules = {}
+        if kind in CHOICE_TYPES:
+            rules.update(options=sorted(q["options"]), allow_other=q.get("allow_other", False))
+        elif kind in {"text", "textarea"}:
+            kind = "text"
+            rules.update(max_length=q.get("max_length"), format=q.get("format", "none"))
+            if rules["format"] == "regex":
+                rules["pattern"] = q.get("pattern")
+        elif kind == "number":
+            rules.update(min_value=q.get("min_value"), max_value=q.get("max_value"))
+        elif kind == "rating":
+            rules["max_rating"] = q.get("max_rating")
+        elif kind in {"date", "datetime"}:
+            rules["format"] = "%Y-%m-%d" if kind == "date" else datetime_answer_format(q)
+            kind = "datetime"
+        definitions[q.get("question_id")] = (kind, q.get("question_text", "").strip(), bool(q.get("required")), rules)
+    session_answers = {}
+    for slot in slots:
+        record = db.session.get(Record, slot["record_id"]) if slot["record_id"] else None
+        categories = frozenset(record.categories) if record else frozenset()
+        if len(slots) > 1:
+            session_answers[slot["id"]] = (slot["name"], slot["time"], categories)
+        else:
+            session_answers["single"] = categories
+    return definitions, session_answers
+
+
 def template_snapshot(template: ActivityQuestionnaire) -> dict[str, Any]:
     """提交时随响应保存的问卷快照：模板后续修改不影响历史提交的解读。"""
+    from backend.services.session_allocation import session_config
     record = bound_record(template)
     categories = record_categories(template)
     return {
@@ -355,6 +391,7 @@ def template_snapshot(template: ActivityQuestionnaire) -> dict[str, Any]:
         "record_id": record.record_id if record else "",
         "record_name": record.record_name if record else "",
         "record_categories": categories,
+        "sessions": session_config(template)["slots"],
         "has_category_question": len(categories) >= 2,
         "custom_questions": template.custom_questions or [],
         "body": template_body(template),

@@ -5,6 +5,32 @@ from datetime import timedelta
 from backend.services.questionnaires import questionnaire_now
 
 
+def test_version_changes_only_with_answers(app, database, seed_legacy_payload, minimal_payload, login):
+    seed_legacy_payload(minimal_payload)
+    client = app.test_client()
+    headers = {"Authorization": login("system", "adminpass", "admin")}
+    now = questionnaire_now()
+    q = {"question_id":"choice", "question_type":"single_choice", "question_text":"选择项目", "options":["甲","乙"]}
+    slots = [{"id":"one", "name":"上午", "capacity":1}, {"id":"two", "name":"下午", "capacity":2}]
+    created = client.post("/api/admin/questionnaire/create_template", headers=headers, json={
+        "title":"报名", "start_time":(now-timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"),
+        "end_time":(now+timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"), "custom_questions":[q], "sessions":slots})
+    url = "/api/admin/questionnaire/template/" + created.json["questionnaire_id"]
+
+    def save(**change):
+        result = client.put(url, headers=headers, json=change).json
+        assert result["success"], result
+        return result["version"]
+
+    assert save(title="新标题", max_participants=20) == 1
+    assert save(custom_questions=[{**q, "options":["乙","甲"], "question_text":" 选择项目 "}]) == 1
+    assert save(sessions=[{**slots[0], "capacity":3}, slots[1]]) == 1
+    assert save(custom_questions=[{**q, "required":True}]) == 2
+    assert save(custom_questions=[{**q, "required":True, "options":["甲","乙","丙"]}]) == 3
+    assert save(sessions=[{**slots[0], "name":"夜场"},slots[1]]) == 4
+    assert save(title="再改标题") == 4
+
+
 
 def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_payload, minimal_payload, login):
     seed_legacy_payload(minimal_payload)
@@ -505,7 +531,7 @@ def test_record_binding_and_category_resolution(app, database, seed_legacy_paylo
 
 
 def test_body_document_normalization(app, database, seed_legacy_payload, minimal_payload, login):
-    """正文文档：题目槽位必须恰好放入正文一次；快照含正文；仅改正文也会升版本。"""
+    """正文文档：题目槽位必须恰好放入正文一次；快照含正文；仅改正文不升版本。"""
     seed_legacy_payload(minimal_payload)
     client = app.test_client()
     system = login("system", "adminpass", "admin")
@@ -607,7 +633,7 @@ def test_body_document_normalization(app, database, seed_legacy_payload, minimal
         headers={"Authorization": system},
     ).get_json()
     assert updated["success"] is True
-    assert updated["version"] == 2
+    assert updated["version"] == 1
     # 历史提交仍是旧正文
     responses = client.get(
         f"/api/admin/questionnaire/responses/{questionnaire_id}", headers={"Authorization": system}

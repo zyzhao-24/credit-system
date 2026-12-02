@@ -151,6 +151,7 @@ export type QuestionnaireBody = BodyPart[][];
 
 /** 提交时保存的问卷快照：模板后续修改不影响历史提交的解读 */
 export interface TemplateSnapshot {
+  sessions?: QuestionnaireSlot[];
   title: string;
   /** 提交时模板的版本号（旧快照可能没有） */
   version?: number;
@@ -264,7 +265,7 @@ export interface OtpBindChallenge extends AdminOtpBundle {
   ticket: string;
 }
 
-export interface ActivitySlot {
+export interface QuestionnaireSlot {
   id: string;
   name: string;
   time: string;
@@ -272,19 +273,14 @@ export interface ActivitySlot {
   capacity: number;
 }
 
-export interface RegistrationSlot extends ActivitySlot {
+export interface RegistrationSlot extends QuestionnaireSlot {
   assigned: number;
   checkin_open: boolean;
   categories: string[];
   record_name: string;
 }
 
-export interface ActivitySessionConfig {
-  slots: ActivitySlot[];
-}
-
 export interface AdminActivity {
-  sessions: ActivitySlot[];
   activity_id: string;
   name: string;
   categories: string[];
@@ -391,7 +387,7 @@ export interface AdminQuestionnaireTemplate {
   custom_questions: CustomQuestion[];
   /** 正文文档：题目嵌入文字流 */
   body?: QuestionnaireBody;
-  /** 模板版本号：题目或标题每次修改时 +1 */
+  /** 模板版本号：仅题目实质变化时 +1 */
   version: number;
   /** 现场签到会话开关（每位报名者的一次性签到码在填写记录中展示） */
   checkin_open: boolean;

@@ -1,5 +1,5 @@
 from datetime import timedelta
-from tsv_upload import downloaded, tsv_file
+from xlsx_upload import downloaded, xlsx_file
 
 from sqlalchemy import text
 
@@ -51,7 +51,7 @@ def test_partial_import_and_storage(app, database, seed_legacy_payload, minimal_
     student = database.session.get(Student, "1001")
     original = (student.name, student.wechat, student.password_hash)
     header, = downloaded(client, "/api/admin/students/batch", headers)
-    file = tsv_file(header, [["1001","","","13700000001","",""],["0009","","","13700000002","",""]])
+    file = xlsx_file(header, [["1001","","","13700000001","",""],["0009","","","13700000002","",""]])
     result = client.post("/api/admin/students/batch", data={"file": file}, headers=headers).json
     assert result["updated"] == 1 and result["added"] == 0 and len(result["errors"]) == 1
     database.session.refresh(student)

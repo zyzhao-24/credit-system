@@ -71,7 +71,7 @@ def _ensure_schema(app: Flask) -> None:
                 "checkin_code VARCHAR(16) NOT NULL DEFAULT ''",
             ],
             "activity_questionnaires": [
-                "archived_session_config JSON", "open_sessions JSON",
+                "sessions JSON", "archived_session_config JSON", "open_sessions JSON",
                 "sessions_locked BOOLEAN NOT NULL DEFAULT 0",
                 "allocation_due DATETIME",
                 "version INTEGER NOT NULL DEFAULT 1",

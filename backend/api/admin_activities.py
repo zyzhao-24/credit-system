@@ -22,10 +22,10 @@ from backend.models import (
     Record,
     Student,
 )
-from backend.services.batch_tsv import ENTRY_HEADERS, list_value, read_rows, spreadsheet_text, template_file
+from backend.services.batch_xlsx import ENTRY_HEADERS, list_value, read_rows, template_file
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.permissions import check_activity_edit_permission
-from backend.services.session_allocation import changed, default_config, prepare_write, session_config, session_counts, settle_for_read, validate_config
+from backend.services.session_allocation import prepare_write, session_config, settle_for_read
 from backend.services.ranking import active_rank_map, response_payload
 
 
@@ -49,7 +49,6 @@ def _activity_payload(activity: Activity, identity: dict[str, Any]) -> dict[str,
     payload = {
         "activity_id": activity.activity_id,
         "name": activity.name,
-        "sessions": activity.sessions or default_config(activity.activity_id)["slots"],
         "categories": activity.categories,
         "records_count": len(activity.records),
         "department": activity.department,
@@ -114,6 +113,8 @@ def manage_activities():
         return jsonify({"success": True, "activities": activities})
 
     data = request.get_json(silent=True) or {}
+    if "sessions" in data:
+        return _error("请在问卷设计中设置场次", 400)
     if request.method == "POST":
         name = data.get("name", "").strip()
         department = data.get("department", "")
@@ -122,16 +123,11 @@ def manage_activities():
         if Activity.query.filter_by(name=name).first():
             return _error("活动名称已存在")
 
-        config = {"slots": data.get("sessions", default_config()["slots"])}
-        error = validate_config(config)
-        if error:
-            return _error(error)
         activity_id = str(uuid.uuid4())
         position = db.session.query(func.max(Activity.position)).scalar() or 0
         activity = Activity(
             activity_id=activity_id,
             name=name,
-            sessions=config["slots"],
             department=department,
             created_by=identity.get("sub"),
             position=position + 1,
@@ -148,38 +144,6 @@ def manage_activities():
             return _error("活动不存在")
         is_system_admin = identity.get("role") == "system_admin"
 
-        if "sessions" in data:
-            if not check_activity_edit_permission(identity, activity_id):
-                return _error("无权限修改活动场次", 403)
-            config = {"slots": data["sessions"]}
-            error = validate_config(config, activity_id)
-            if error:
-                return _error(error)
-            Activity.query.filter_by(activity_id=activity_id).update({Activity.position: Activity.position}, synchronize_session=False)
-            db.session.refresh(activity)
-            templates = ActivityQuestionnaire.query.filter_by(activity_id=activity_id).all()
-            for template in templates:
-                prepare_write(template)
-                if template.sessions_locked:
-                    continue
-                slots = {s["id"]: s["capacity"] for s in config["slots"]}
-                for row in QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id, status="active"):
-                    if any(v not in slots for v in row.session_choices or []):
-                        return _error("已有学生选择该场次，请保留该场次（名称可以修改）")
-                for slot in session_counts(template):
-                    key = slot["id"]
-                    checked = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id, status="active",
-                                assigned_session=key).filter(QuestionnaireResponse.checked_in_at.isnot(None)).count()
-                    if checked and (key not in slots or (slots[key] and checked > slots[key])):
-                        return _error("场次调整与已签到人数冲突")
-            activity.sessions = config["slots"]
-            for template in templates:
-                if not template.sessions_locked:
-                    template.record_id = ""  # Current bindings come exclusively from the activity slots.
-                    names = {s["id"] for s in config["slots"]}
-                    template.open_sessions = [s for s in template.open_sessions or [] if s in names]
-                    template.checkin_open = bool(template.open_sessions)
-                    changed(template)
         if "department" in data or "allowed_editors" in data:
             if not is_system_admin:
                 return _error("仅系统管理员可以修改活动权限", 403)
@@ -250,6 +214,10 @@ def manage_records():
                     return _error(
                         f"仍有条目使用类别：{'、'.join(blocking)}，请先调整这些条目后再缩减记录类别"
                     )
+            if set(record.categories) != set(categories):
+                for template in ActivityQuestionnaire.query.filter_by(activity_id=record.activity_id):
+                    if any(s["record_id"] == record.record_id for s in session_config(template)["slots"]):
+                        template.version = (template.version or 1) + 1
             record.categories = categories
         db.session.commit()
         return jsonify({"success": True})
@@ -257,10 +225,12 @@ def manage_records():
     record, error = _record_or_error(data.get("record_id", ""))
     if error:
         return error
-    activity = db.session.get(Activity, record.activity_id)
-    if activity and activity.sessions:
-        activity.sessions = [{**slot, "record_id": ""} if slot["record_id"] == record.record_id else slot
-                             for slot in activity.sessions]
+    for template in ActivityQuestionnaire.query.filter_by(activity_id=record.activity_id):
+        slots = session_config(template)["slots"]
+        if any(slot["record_id"] == record.record_id for slot in slots):
+            if record.categories:
+                template.version = (template.version or 1) + 1
+            template.sessions = [{**slot, "record_id": ""} if slot["record_id"] == record.record_id else slot for slot in slots]
     db.session.delete(record)
     db.session.commit()
     return jsonify({"success": True})
@@ -473,7 +443,7 @@ def entry_template(record_id, mode):
 
 @admin_activities_bp.post("/api/admin/records/<record_id>/batch/<mode>")
 @require_admin
-def import_entry_tsv(record_id, mode):
+def import_entry_xlsx(record_id, mode):
     record, error = _record_or_error(record_id)
     if error:
         return error
@@ -518,7 +488,7 @@ def import_entry_tsv(record_id, mode):
                     original_credits = float(row.get("原学分", ""))
                 except ValueError:
                     invalid("原学分不正确，请重新下载模板")
-                if entry.credits != original_credits or spreadsheet_text("、".join(entry.categories)) != row.get("原类别", ""):
+                if entry.credits != original_credits or "、".join(entry.categories) != row.get("原类别", ""):
                     invalid("原条目已改变，请重新下载模板")
                 targets = [entry]
                 credit_text = row.get("新学分")
@@ -529,7 +499,7 @@ def import_entry_tsv(record_id, mode):
                 identifier = row.get("学号或姓名" if mode == "add" else "学号", "")
                 if not identifier:
                     invalid("请填写学号")
-                if mode == "checkin" and (identifier not in missing or spreadsheet_text(missing[identifier]["student_name"]) != row.get("姓名")):
+                if mode == "checkin" and (identifier not in missing or missing[identifier]["student_name"] != row.get("姓名")):
                     invalid("学生已录入或不在当前记录的已签到名单中，请重新下载")
                 ids = [identifier] if identifier.isdigit() else [s.student_id for s in Student.query.filter_by(name=identifier)]
                 if not ids:

@@ -1,4 +1,4 @@
-import type { ActivitySlot, RegistrationSlot, BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
+import type { QuestionnaireSlot, RegistrationSlot, BodyField, CustomQuestion, QuestionnaireBody } from "@/api/types";
 
 /** 正文可嵌入的信息槽位（与后端 BODY_FIELDS 一致） */
 export const FIELD_NAMES: Record<BodyField, string> = {
@@ -233,7 +233,7 @@ export function validateQuestions(questions: CustomQuestion[]): string | null {
   return null;
 }
 
-export function slotLabel(slot: ActivitySlot) {
+export function slotLabel(slot: QuestionnaireSlot) {
   return [slot.name || "未命名场次", slot.time?.replace("T", " ")].filter(Boolean).join(" · ");
 }
 
