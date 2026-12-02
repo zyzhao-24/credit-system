@@ -230,11 +230,11 @@ export async function cancelQuestionnaire(responseId: string): Promise<BasicResp
 
 /** 学生用本场大屏公开码签到。 */
 export async function checkinQuestionnaire(
-  questionnaireId: string,
+  questionnaireId: string | null,
   token: string,
 ): Promise<BasicResponse & { checkin_state?: "valid" | "pending" | null }> {
   const { data } = await api.post<BasicResponse & { checkin_state?: "valid" | "pending" | null }>(
-    `/api/student/questionnaire/${questionnaireId}/checkin`,
+    questionnaireId ? `/api/student/questionnaire/${questionnaireId}/checkin` : "/api/student/checkin/public",
     { token },
   );
   return data;

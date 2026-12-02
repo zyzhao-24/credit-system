@@ -1,5 +1,9 @@
 """Slot-scoped attendance credentials and a single first-write-wins check-in operation."""
+import base64
 import hashlib
+import hmac
+import json
+import re
 import secrets
 import time
 
@@ -57,19 +61,44 @@ def server_time():
     return time.time()
 
 
+# Short codes carry only a locator and an 80-bit authenticator. The round,
+# slot and account binding are verified using server-side state.
+PUBLIC_CODE = re.compile(r"[0-9][A-Z2-7]{16}")
+PERSONAL_CODE = re.compile(r"P([1-9A-F][0-9A-F]{0,15})\.([A-Z2-7]{16})")
+
+
+def _tag(*parts):
+    message = json.dumps(parts, separators=(",", ":")).encode()
+    key = current_app.secret_key
+    digest = hmac.digest(key.encode() if isinstance(key, str) else key, message, "sha256")
+    return base64.b32encode(digest[:10]).decode("ascii")
+
+
+def _public_code(qid, slot, generation, second):
+    return str(second % 10) + _tag("public-v2", qid, slot, generation, second)
+
+
 def public_ticket(template, slot):
     generation = round_for(template, slot).get("public")
     if not generation:
         return None
     now = server_time()
     second = int(now)
-    token = _serializer("public", template.questionnaire_id).dumps([slot, generation, second])
+    token = _public_code(template.questionnaire_id, slot, generation, second)
     return {"token": token, "issued_at": second, "expires_at": second + PUBLIC_TTL, "server_time": now}
 
 
 def valid_public_ticket(template, slot, token, received_at):
-    payload = _decode("public", template.questionnaire_id, token)
     generation = round_for(template, slot).get("public")
+    if not generation or not isinstance(token, str):
+        return False
+    if PUBLIC_CODE.fullmatch(token):
+        now = int(received_at)
+        issued = now - (now - int(token[0])) % 10
+        return received_at - issued < PUBLIC_TTL and hmac.compare_digest(
+            token, _public_code(template.questionnaire_id, slot, generation, issued))
+    # Previously displayed links remain valid for their original five seconds.
+    payload = _decode("public", template.questionnaire_id, token)
     return bool(generation and isinstance(payload, list) and len(payload) == 3
                 and payload[:2] == [slot, generation] and type(payload[2]) is int
                 and 0 <= received_at - payload[2] < PUBLIC_TTL)
@@ -82,13 +111,28 @@ def personal_ticket(template, response):
         return None
     if len(response.checkin_code or "") < 24:
         response.checkin_code = secrets.token_urlsafe(24)
-    return _serializer("personal", template.questionnaire_id).dumps(
-        [slot, generation, response.response_id, response.checkin_code])
+    tag = _tag("personal-v2", template.questionnaire_id, slot, generation,
+               response.response_id, response.checkin_code)
+    return f"P{response.response_pk:X}.{tag}"
 
 
 def resolve_personal(template, slot, token):
-    payload = _decode("personal", template.questionnaire_id, token)
     generation = round_for(template, slot).get("id")
+    if not generation or not isinstance(token, str):
+        return None
+    compact = PERSONAL_CODE.fullmatch(token)
+    if compact:
+        pk = int(compact[1], 16)
+        if pk > 2**63 - 1:
+            return None
+        response = db.session.get(QuestionnaireResponse, pk)
+        if not response or response.questionnaire_id != template.questionnaire_id or not eligible(template, response, slot):
+            return None
+        expected = _tag("personal-v2", template.questionnaire_id, slot, generation,
+                        response.response_id, response.checkin_code)
+        return response if response.checkin_code and hmac.compare_digest(compact[2], expected) else None
+    # An already open student screen may still show a signed v1 personal ticket.
+    payload = _decode("personal", template.questionnaire_id, token)
     if not generation or not isinstance(payload, list) or len(payload) != 4 or payload[:2] != [slot, generation]:
         return None
     response = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id, response_id=payload[2]).first()
@@ -120,7 +164,7 @@ def record_attendance(response, method, operator):
         response.checkin_method = method
         response.checkin_operator = operator
         response.checkin_confirmed = True
-        response.checkin_code = ""
+        # Keep the binding until reset/close so rescans can verify the original receipt.
     info = receipt(response)
     db.session.commit()
     name = METHOD_NAMES.get(info["checkin_method"], "历史签到")

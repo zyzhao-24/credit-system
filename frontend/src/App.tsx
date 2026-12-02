@@ -19,7 +19,7 @@ const QuestionnaireDesignerPage = lazy(() =>
 export default function App() {
   // 角色主题：/admin 路径（含管理员登录）为红，其余学生页面为蓝；维护台灰在服务端页面内联。
   // 主题类挂在 <html> 上，使 Radix 弹窗等 portal 内容也随角色换色。
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const theme = pathname.startsWith("/admin") ? "theme-admin" : "theme-student";
   useEffect(() => {
     const root = document.documentElement;
@@ -28,6 +28,7 @@ export default function App() {
   }, [theme]);
   return (
     <Routes>
+      <Route path="/s" element={<Navigate replace to={{pathname:"/student/activities", hash}}/>}/>
       <Route path="/" element={<Navigate to="/login" replace />} />
       <Route
         path="/login"

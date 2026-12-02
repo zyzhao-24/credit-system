@@ -307,8 +307,27 @@ def cancel_questionnaire(response_id: str):
 
 @questionnaires_bp.before_request
 def timestamp_public_scan():
-    if request.endpoint == "questionnaires.checkin":
+    if request.endpoint in {"questionnaires.checkin", "questionnaires.short_checkin"}:
         g.scan_received_at = attendance.server_time()
+
+
+@questionnaires_bp.post("/api/student/checkin/public")
+@require_student
+def short_checkin():
+    """Resolve a native camera link only among this student's open registrations."""
+    token = (request.get_json(silent=True) or {}).get("token")
+    if not isinstance(token, str) or not attendance.PUBLIC_CODE.fullmatch(token):
+        return attendance.reject("公开码无效，请重扫")
+    candidates = (db.session.query(ActivityQuestionnaire, QuestionnaireResponse.assigned_session)
+                  .join(QuestionnaireResponse)
+                  .filter(QuestionnaireResponse.student_id == g.current_identity["sub"],
+                          QuestionnaireResponse.status == "active", QuestionnaireResponse.absent.is_(False),
+                          QuestionnaireResponse.assigned_session != "", ActivityQuestionnaire.checkin_open.is_(True)))
+    matches = [template for template, slot in candidates
+               if attendance.valid_public_ticket(template, slot, token, g.scan_received_at)]
+    if len(matches) != 1:
+        return attendance.reject("公开码已过期或与本人的场次不符，请重扫本场大屏")
+    return _redeem_public(matches[0], token)
 
 
 @questionnaires_bp.post("/api/student/questionnaire/<questionnaire_id>/checkin")
@@ -318,13 +337,16 @@ def checkin(questionnaire_id):
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
         return attendance.reject("问卷不存在")
+    return _redeem_public(template, (request.get_json(silent=True) or {}).get("token"))
+
+
+def _redeem_public(template, token):
     prepare_write(template)
     response = QuestionnaireResponse.query.filter_by(
-        questionnaire_id=questionnaire_id, student_id=g.current_identity["sub"], status="active"
+        questionnaire_id=template.questionnaire_id, student_id=g.current_identity["sub"], status="active"
     ).first()
     if response is None or not attendance.eligible(template, response, response.assigned_session):
         return attendance.reject("您未获本场名额或该场次未开放签到")
-    token = (request.get_json(silent=True) or {}).get("token")
     if not attendance.valid_public_ticket(template, response.assigned_session, token, g.scan_received_at):
         return attendance.reject("公开码已过期、已关闭或场次不符，请扫本场大屏上的最新二维码")
     return jsonify(attendance.record_attendance(response, "public", g.current_identity["sub"]))

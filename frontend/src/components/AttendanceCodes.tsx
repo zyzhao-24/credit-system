@@ -9,47 +9,82 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent } from "./ui/dialog";
 import { Input } from "./ui/input";
 
-const personalPrefix = "credit-checkin:personal:";
+const legacyPersonalPrefix = "credit-checkin:personal:";
+const compactPersonal = /^P[1-9A-F][0-9A-F]{0,15}\.[A-Z2-7]{16}$/;
 const methodNames: Record<string,string> = {public:"公开扫码", personal:"个人码核验", manual:"管理员手动签到", legacy:"历史签到"};
 export function AttendanceInfo({method, at, operator}: {method:string; at:string; operator?:string}) {
   return at ? <span className="text-xs text-slate-600">{methodNames[method] || "历史签到"} · {at}{operator && ` · ${operator}`}</span> : null;
 }
 
 function Code({value, label, large = false}: {value:string; label:string; large?:boolean}) {
-  return <div className="mx-auto my-4 w-fit max-w-full bg-white p-5" aria-label={label} role="img">
-    <QRCode value={value} size={large ? 600 : 248} style={{maxWidth:"100%",width:large ? "min(65vmin, 600px)" : undefined,height:"auto"}}/>
+  // Even the smallest QR matrix (21 modules) has four white modules on each side.
+  const size = large ? "min(93vw, 78dvh, 100%)" : "min(440px, 100%)";
+  return <div className="mx-auto my-2 grid aspect-square place-items-center bg-white" style={{width:size}} aria-label={label} role="img">
+    <QRCode value={value} size={large ? 840 : 390} level="M" shapeRendering="crispEdges"
+      style={{width:"72%",height:"auto",display:"block"}}/>
   </div>;
+}
+
+async function improveCamera(video: HTMLVideoElement) {
+  const stream = video.srcObject;
+  if (!(stream instanceof MediaStream)) return;
+  const track = stream.getVideoTracks()[0];
+  if (!track?.applyConstraints) return;
+  type CameraCapabilities = MediaTrackCapabilities & {focusMode?: string[]};
+  let caps: Partial<CameraCapabilities> = {};
+  try { caps = track.getCapabilities?.() ?? {}; } catch { /* Some browsers only expose settings. */ }
+  const preferred: MediaTrackConstraints = {
+    width: {ideal:caps.width?.max || 3840},
+    height: {ideal:caps.height?.max || 2160},
+  };
+  if (caps.focusMode?.includes("continuous")) {
+    preferred.advanced = [{focusMode:"continuous"} as MediaTrackConstraintSet];
+  }
+  try { await track.applyConstraints(preferred); } catch {
+    // Keep the working stream if a device cannot renegotiate the requested mode.
+  }
 }
 
 function Scanner({onRead, autoCamera=false}: {onRead:(text:string, camera:boolean)=>Promise<void>; autoCamera?:boolean}) {
   const [camera,setCamera] = useState(autoCamera);
+  const [frameSize,setFrameSize] = useState("");
   const [value,setValue] = useState("");
   const [busy,setBusy] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const reading = useRef(false);
+  const lastRejected = useRef({text:"", at:0});
   const handler = useRef(onRead);
   useEffect(() => { handler.current = onRead; }, [onRead]);
   async function accept(text:string, fromCamera:boolean) {
-    if (reading.current || !text.trim()) return;
+    const value = text.trim();
+    if (reading.current || !value) return;
+    if (fromCamera && lastRejected.current.text === value && performance.now() - lastRejected.current.at < 1500) return;
     reading.current = true;
     setBusy(true);
-    setCamera(false);
-    try { await handler.current(text.trim(),fromCamera); setValue(""); }
-    catch (error) { toast.error(errorMessage(error,"扫码失败")); }
+    try { await handler.current(value,fromCamera); setCamera(false); setValue(""); }
+    catch (error) {
+      if (fromCamera) lastRejected.current = {text:value, at:performance.now()};
+      toast.error(errorMessage(error,"扫码失败"), {id:"attendance-scan-error"});
+    }
     finally { reading.current=false; setBusy(false); }
   }
   useEffect(() => {
     if (!camera || !video.current) return;
     let live = true;
-    const scanner = new QrScanner(video.current, result => {if(live) void accept(result.data,true);},
-      {returnDetailedScanResult:true,preferredCamera:"environment"});
-    scanner.start().catch(() => {
+    const element = video.current;
+    const scanner = new QrScanner(element, result => {if(live) void accept(result.data,true);},
+      {returnDetailedScanResult:true, preferredCamera:"environment", calculateScanRegion:() => ({}), maxScansPerSecond:10});
+    scanner.start().then(() => {if (live) void improveCamera(element).catch(() => {});}).catch(() => {
       if (live) { toast.error("无法打开摄像头，请检查权限或使用扫码枪"); setCamera(false); }
     });
     return () => { live=false; scanner.destroy(); };
   },[camera]);
   return <div className="space-y-3">
-    {camera && <video ref={video} muted playsInline className="h-52 w-full rounded bg-black object-cover"/>}
+    {camera && <>
+      <video ref={video} muted playsInline className="max-h-[65dvh] w-full rounded bg-black object-contain"
+        onResize={e => {const v=e.currentTarget; setFrameSize(v.videoWidth && v.videoHeight ? `${v.videoWidth} × ${v.videoHeight}` : "");}}/>
+      {frameSize && <p className="text-xs text-slate-600">摄像头实际分辨率：{frameSize}</p>}
+    </>}
     <Button disabled={busy} onClick={() => setCamera(!camera)}>{camera ? "停止摄像头" : "打开摄像头扫码"}</Button>
     <form className="flex gap-2" onSubmit={e => {e.preventDefault(); void accept(value,false);}}>
       <Input aria-label="扫码枪输入" placeholder="扫码枪输入或粘贴二维码内容" autoFocus={!autoCamera} value={value} onChange={e => setValue(e.target.value)}/>
@@ -73,9 +108,8 @@ export function PublicDisplay({id,slot,title,onClose}:{id:string;slot:string;tit
         if (!r.success) {setUrl("");setNotice(r.message || "公开签到已关闭");return;}
         const remaining=(r.expires_at-r.server_time)*1000-(performance.now()-start);
         if (remaining <= 0) throw new Error("获取超时，正在更新");
-        const link = new URL("/student/activities",window.location.origin);
-        link.searchParams.set("checkin",id);
-        link.hash=new URLSearchParams({public:r.token}).toString();
+        const link = new URL("/s",window.location.origin);
+        link.hash = r.token;
         setUrl(link.href);
         window.clearTimeout(expiry);
         expiry=window.setTimeout(() => {setUrl("");setNotice("正在更新动态码…");},remaining);
@@ -89,7 +123,7 @@ export function PublicDisplay({id,slot,title,onClose}:{id:string;slot:string;tit
     void refresh();
     return () => {abort.abort();window.clearTimeout(timer);window.clearTimeout(expiry);};
   },[id,slot]);
-  return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={title} className="max-w-4xl text-center">
+  return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={title} className="w-[98vw] max-w-none text-center">
     <p>请先登录学生账号，再扫本场公开码。</p>
     {url ? <Code value={url} label="公开签到动态码" large/> : <p role="status" className="py-10 text-center">{notice}</p>}
     <p className="text-center text-sm text-slate-600">每秒换码 · 每码有效 5 秒</p>
@@ -101,8 +135,9 @@ export function StaffScan({id,slot,title,onClose,onSaved}:{id:string;slot:string
   const [busy,setBusy]=useState(false);
   const [autoCamera,setAutoCamera]=useState(false);
   async function read(text:string,camera:boolean) {
-    if (!text.startsWith(personalPrefix)) throw new Error("请扫描学生页面的个人码");
-    const ticket=text.slice(personalPrefix.length);
+    const legacy = text.startsWith(legacyPersonalPrefix);
+    if (!legacy && !compactPersonal.test(text)) throw new Error("请扫描学生页面的个人码");
+    const ticket = legacy ? text.slice(legacyPersonalPrefix.length) : text;
     const r=await verifyPersonalTicket(id,slot,ticket,false);
     if (!r.success) throw new Error(r.message || "个人码无效");
     setAutoCamera(camera);
@@ -145,8 +180,9 @@ export function StudentAttendance({registration,mode,onClose,onSaved}:{registrat
   async function read(text:string) {
     let link:URL;
     try {link=new URL(text);} catch {throw new Error("请扫描本场大屏上的公开码");}
-    const ticket=new URLSearchParams(link.hash.slice(1)).get("public");
-    if (!ticket || link.searchParams.get("checkin")!==id) throw new Error("请扫描本问卷的公开码");
+    const compact = link.pathname === "/s" && /^[0-9][A-Z2-7]{16}$/.test(link.hash.slice(1));
+    const ticket = compact ? link.hash.slice(1) : new URLSearchParams(link.hash.slice(1)).get("public");
+    if (!ticket || (!compact && link.searchParams.get("checkin")!==id)) throw new Error("请扫描本问卷的公开码");
     const r=await checkinQuestionnaire(id,ticket);
     if(!r.success) throw new Error(r.message || "签到失败");
     toast.success(r.message);onSaved();
@@ -154,7 +190,7 @@ export function StudentAttendance({registration,mode,onClose,onSaved}:{registrat
   return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={mode==="public" ? "扫现场公开码" : "出示个人签到码"}>
     <p className="mb-3">{registration.questionnaire_title} · {registration.assigned_session}</p>
     {mode==="public" ? <Scanner onRead={read}/> : token ? <>
-      <Code value={personalPrefix+token} label="个人签到码"/><p className="text-center">请向本场工作人员出示，由工作人员扫码核验。</p>
+      <Code value={token} label="个人签到码"/><p className="text-center">请向本场工作人员出示，由工作人员扫码核验。</p>
     </> : <p role="status">{message}</p>}
   </DialogContent></Dialog>;
 }

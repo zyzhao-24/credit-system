@@ -50,21 +50,25 @@ def test_public_rotation_windows_and_rounds(app,database,seed_legacy_payload,min
     assert toggle("open")["success"] and not ticket()["success"]
     assert toggle("public",enabled=True)["success"]
     t=ticket()["token"]
+    assert checkin.PUBLIC_CODE.fullmatch(t) and len(t) == 17
     clock[0]=1000.9
     assert ticket()["token"]==t
     clock[0]=1001
     assert ticket()["token"]!=t
     assert toggle("open",slot="B")["success"] and toggle("public",slot="B",enabled=True)["success"]
     assert not redeem(ticket("B")["token"])["success"]
+    short_url = "/api/student/checkin/public"
+    assert not client.post(short_url, headers=first, json={"token":ticket("B")["token"]}).json["success"]
     assert not redeem("000000")["success"]
     clock[0]=1004.999
     one=redeem(t)
-    two=redeem(t,second)
+    two=client.post(short_url, headers=second, json={"token":t}).json
     assert one["checkin_method"]==two["checkin_method"]=="public"
     assert one["checkin_operator"]=="1001" and two["checkin_operator"]=="1002"
     assert redeem(t)["already_checked_in"]
     clock[0]=1005.0
     assert not redeem(t)["success"]
+    assert not client.post(short_url, headers=first, json={"token":t}).json["success"]
     fresh=ticket()["token"]
     assert toggle("public",enabled=False)["success"] and not redeem(fresh)["success"]
     assert toggle("public",enabled=True)["success"] and not redeem(fresh)["success"]
@@ -83,7 +87,11 @@ def test_personal_scope_cancel_and_simultaneous_methods(app,database,seed_legacy
     assert client.post(ADMIN+"/public",headers=staff,json={"session":"A","enabled":True}).json["success"]
     public=client.get(ADMIN+"/public?session=A",headers=staff).json["token"]
     personal=client.post(STUDENT+"/personal",headers=first).json["token"]
+    assert checkin.PERSONAL_CODE.fullmatch(personal) and len(personal) <= 34
     scan={"session":"A","token":personal}
+    assert not client.post(ADMIN+"/personal",headers=staff,json={
+        **scan, "token":personal[:-1] + ("A" if personal[-1] != "A" else "B")
+    }).json["success"]
     preview=client.post(ADMIN+"/personal",headers=staff,json=scan).json
     assert preview["student_id"]=="1001" and not preview["checked_in_at"]
     assert not client.post(ADMIN+"/personal",headers=staff,json={**scan,"session":"B","confirm":True}).json["success"]
@@ -101,6 +109,7 @@ def test_personal_scope_cancel_and_simultaneous_methods(app,database,seed_legacy
         results=list(executor.map(write,[(STUDENT,first,{"token":public}),(ADMIN+"/personal",staff,{**scan,"confirm":True}),
                                          (manual,staff,{"session":"A"})]))
     assert all(r["success"] for r in results)
+    assert client.post(ADMIN+"/personal",headers=staff,json={**scan,"confirm":True}).json["already_checked_in"]
     assert sum(not r["already_checked_in"] for r in results)==1
     assert len({(r["checked_in_at"],r["checkin_method"],r["checkin_operator"]) for r in results})==1
     assert client.post("/api/admin/questionnaire/response/1001/checkin/cancel",headers=staff).json["success"]
@@ -128,3 +137,28 @@ def test_staff_access_follows_activity_permissions(app,database,seed_legacy_payl
         assert client.post(url,headers=staff,json=body).status_code == 403
     row = QuestionnaireResponse.query.filter_by(response_id="1001").one()
     assert row.checked_in_at is None
+
+
+def test_upgrade_accepts_unexpired_old_codes(app, database, seed_legacy_payload, minimal_payload, login, monkeypatch):
+    staff, student, _ = setup_attendance(app, database, seed_legacy_payload, minimal_payload, login)
+    client = app.test_client()
+    monkeypatch.setattr(checkin, "server_time", lambda: 1000.5)
+    client.post(ADMIN+"/open", headers=staff, json={"session":"A"})
+    client.post(ADMIN+"/public", headers=staff, json={"session":"A","enabled":True})
+    client.post(STUDENT+"/personal", headers=student)
+    template = database.session.get(ActivityQuestionnaire, "attendance")
+    row = QuestionnaireResponse.query.filter_by(response_id="1001").one()
+    generation = checkin.round_for(template, "A")
+    old_public = checkin._serializer("public", "attendance").dumps(["A", generation["public"], 1000])
+    old_personal = checkin._serializer("personal", "attendance").dumps(["A", generation["id"], "1001", row.checkin_code])
+    assert client.post(ADMIN+"/personal", headers=staff, json={"session":"A","token":old_personal}).json["success"]
+    assert client.post(STUDENT, headers=student, json={"token":old_public}).json["success"]
+    monkeypatch.setattr(checkin, "server_time", lambda: 1005.0)
+    assert not client.post(STUDENT, headers=student, json={"token":old_public}).json["success"]
+
+
+def test_spa_permits_bundled_camera_decoder(app):
+    policy = app.test_client().get("/login").headers["Content-Security-Policy"]
+    directives = [part.strip().split() for part in policy.split(";")]
+    assert ["worker-src", "'self'", "blob:"] in directives
+    assert ["script-src", "'self'"] in directives

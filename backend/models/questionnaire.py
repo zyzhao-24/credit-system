@@ -105,7 +105,7 @@ class QuestionnaireResponse(db.Model):
     checkin_operator = db.Column(db.String(100), nullable=False, default="")
     checkin_confirmed = db.Column(db.Boolean, nullable=False, default=False)
     absent = db.Column(db.Boolean, nullable=False, default=False)
-    # 个人凭证随机数（加密保存）：学生亮码时生成，签到、取消或换场时作废。
+    # 个人凭证随机数（加密保存）：学生亮码时生成；签到后仅供核对回执，取消、关场或换场时作废。
     checkin_code = db.Column(EnrollmentField(), nullable=False, default="")
 
     questionnaire = db.relationship("ActivityQuestionnaire")

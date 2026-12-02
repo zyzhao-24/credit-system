@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { AttendanceInfo, StudentAttendance } from "@/components/AttendanceCodes";
 import { errorMessage } from "@/api/client";
@@ -61,6 +61,7 @@ export function ActivityRegistrationPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   // 扫码链接只处理一次，处理后清掉地址栏参数
   const scanHandled = useRef(false);
+  const location = useLocation();
 
   const [refreshAt, setRefreshAt] = useState<number | null>(null);
   const loadSequence = useRef(0);
@@ -87,16 +88,18 @@ export function ActivityRegistrationPage() {
   }, []);
   useEffect(() => {
     const id = searchParams.get("checkin");
-    if (!id || scanHandled.current) return;
+    const hash = location.hash.slice(1);
+    const compact = /^[0-9][A-Z2-7]{16}$/.test(hash);
+    if ((!id && !compact) || scanHandled.current) return;
     scanHandled.current = true;
-    const token = new URLSearchParams(window.location.hash.slice(1)).get("public");
+    const token = compact ? hash : new URLSearchParams(hash).get("public");
     setSearchParams({}, {replace:true});
     if (!token) {toast.error("请扫描本场大屏上的最新公开码"); return;}
     checkinQuestionnaire(id,token).then(r => {
       if (r.success) toast.success(r.message); else toast.error(r.message || "签到失败");
       setTab("mine");loadData();
     }).catch(e => toast.error(errorMessage(e,"签到失败")));
-  },[loadData,searchParams,setSearchParams]);
+  },[loadData,searchParams,setSearchParams,location.hash]);
 
   useEffect(loadData, [loadData]);
   useWindowRefresh(refreshAt, loadData);

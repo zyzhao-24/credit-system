@@ -241,7 +241,8 @@ def _install_security_headers(app: Flask, csp: str) -> None:
 # 主应用是 Vite 构建的 SPA：脚本/样式/字体全部同源，图片允许 data:（内嵌二维码等）
 _SPA_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; font-src 'self'"
+    # qr-scanner runs its bundled fallback decoder in a local Blob worker.
+    "img-src 'self' data:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:"
 )
 # 本机维护台是手写的内联样式页面，无脚本
 _CONSOLE_CSP = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:"
