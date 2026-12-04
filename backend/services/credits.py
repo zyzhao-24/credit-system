@@ -49,6 +49,7 @@ def calculate_student_credits(student_id: str) -> dict[str, Any]:
     )
 
     entries_data: list[dict[str, Any]] = []
+    unallocated = []
     for record in records:
         activity = record.activity
         if activity is None:
@@ -67,24 +68,9 @@ def calculate_student_credits(student_id: str) -> dict[str, Any]:
                     }
                 )
 
-    if not entries_data:
-        category_status = {
-            name: {
-                "credits": 0,
-                "required": _legacy_number(category.required_credits),
-                "qualified": False,
-            }
-            for name, category in categories.items()
-        }
-        return {
-            "activities": [],
-            "category_status": category_status,
-            "total_credits": 0,
-            "total_required": total_required,
-            "total_qualified": False,
-            "all_categories_qualified": False,
-            "final_qualified": False,
-        }
+            else:
+                unallocated.append({"activity_name": activity.name, "record_name": record.record_name,
+                                    "credits": _legacy_number(entry.credits), "categories": [], "assigned_category": None})
 
     best_assignment = find_best_category_assignment(entries_data, categories)
 
@@ -121,7 +107,7 @@ def calculate_student_credits(student_id: str) -> dict[str, Any]:
 
     total_credits_qualified = total_credits >= total_required
     return {
-        "activities": activities_detail,
+        "activities": activities_detail + unallocated,
         "category_status": category_status,
         "total_credits": _legacy_number(total_credits),
         "total_required": total_required,

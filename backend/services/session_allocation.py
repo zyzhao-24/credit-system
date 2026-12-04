@@ -25,17 +25,27 @@ def session_config(template):
     if not slots:
         slots = default_config(template.questionnaire_id)["slots"]
         slots[0]["record_id"] = template.record_id or ""
-    return {"slots": slots}
+    normalized = []
+    for index, slot in enumerate(slots):
+        item = {"name": "", "time": "", "capacity": 0, "record_id": "", **slot}
+        if not item.get("id"):
+            item["id"] = str(uuid5(NAMESPACE_URL, f"{template.questionnaire_id}/legacy/{index}"))
+        if len(slots) == 1 and not item["record_id"]:
+            item["record_id"] = template.record_id or ""
+        normalized.append(item)
+    return {"slots": normalized}
 
 
-def validate_config(config, activity_id=None):
+def validate_config(config, activity_id=None, *, locked_slots=()):
     if not isinstance(config, dict):
         return "场次设置格式无效"
     slots = config.get("slots")
     if not isinstance(slots, list) or not slots:
         return "请配置至少一个场次（可以是单个未命名场次）"
     ids = set()
-    for s in slots:
+    settings = []
+    for item in slots:
+        s = dict(item) if isinstance(item, dict) else item
         if not isinstance(s, dict) or not isinstance(s.get("name"), str) or type(s.get("capacity")) is not int:
             return "请提供场次名称和整数名额"
         name = s["name"]
@@ -43,7 +53,7 @@ def validate_config(config, activity_id=None):
         if not isinstance(slot_id, str) or not slot_id.strip() or slot_id in ids or len(slot_id) > 80:
             return "场次 ID 无效或重复"
         ids.add(slot_id)
-        if name != name.strip() or (not name and len(slots) > 1):
+        if name != name.strip() or (not name and len(slots) > 1 and slot_id not in locked_slots):
             return "多个场次请分别填写名称"
         if s["capacity"] < 0:
             return "场次人数须为非负整数，0 表示不限"
@@ -64,6 +74,8 @@ def validate_config(config, activity_id=None):
             record = db.session.get(Record, rid)
             if record is None or record.activity_id != activity_id:
                 return "场次只能绑定本活动的记录"
+        settings.append({field: s[field] for field in ("id", "name", "time", "record_id", "capacity")})
+    config["slots"] = settings
     return None
 
 
@@ -93,13 +105,20 @@ def occupied_seats(template, *, before=None):
     query = db.session.query(model.assigned_session, db.func.count()).filter_by(
         questionnaire_id=template.questionnaire_id, status="active", absent=False
     ).filter(model.assigned_session != "")
-    if before is not None and not template.sessions_locked:
+    if before is not None and not _closed(template, questionnaire_now()):
         query = query.filter(db.or_(
             model.checked_in_at.isnot(None),
             model.submit_time < before.submit_time,
             db.and_(model.submit_time == before.submit_time, model.response_pk < before.response_pk),
         ))
     return dict(query.group_by(model.assigned_session).all())
+
+
+def checked_in_seats(template):
+    model = QuestionnaireResponse
+    return dict(db.session.query(model.assigned_session, db.func.count()).filter_by(
+        questionnaire_id=template.questionnaire_id, status="active"
+    ).filter(model.assigned_session != "", model.checked_in_at.isnot(None)).group_by(model.assigned_session).all())
 
 
 def session_counts(template, counts=None):
@@ -124,7 +143,8 @@ def match_sessions(candidates, capacities, fixed, maximum=0):
     assigned = dict(fixed)
     remaining = {slot: limit if limit > 0 else float("inf") for slot, limit in capacities.items()}
     for slot in fixed.values():
-        remaining[slot] -= 1
+        if slot in remaining:
+            remaining[slot] -= 1
     for person, preferences in candidates:
         if maximum and len(assigned) >= maximum:
             break
@@ -147,7 +167,7 @@ def lock_template(template):
 
 
 def _closed(template, now):
-    return template.status == "closed" or now > template.end_time
+    return now > template.end_time
 
 
 def _assign(template, config, now, *, preserve_existing=False):
@@ -159,13 +179,17 @@ def _assign(template, config, now, *, preserve_existing=False):
     active = [row for row in responses if row.status == "active" and not row.absent]
     slots = config["slots"]
     caps = {s["id"]: s["capacity"] for s in slots}
-    if len(slots) == 1:
-        for row in active:
-            if row.session_choices != [slots[0]["id"]]:
-                row.session_choices = [slots[0]["id"]]
+    for row in active:
+        if row.checked_in_at:
+            continue
+        choices = [slots[0]["id"]] if len(slots) == 1 else [s for s in row.session_choices or [] if s in caps]
+        if row.session_choices != choices:
+            row.session_choices = choices
     choices = [(row.response_id, row.session_choices or []) for row in active]
+    closed = _closed(template, now)
+    keep_roster = preserve_existing or closed
     fixed = {row.response_id: row.assigned_session for row in active
-             if row.assigned_session and (preserve_existing or template.sessions_locked or row.checked_in_at)}
+             if row.assigned_session and (row.checked_in_at or (keep_roster and row.assigned_session in caps))}
     assigned = match_sessions(choices, caps, fixed, template.max_participants)
     for row in responses:
         slot = assigned.get(row.response_id, "")
@@ -173,23 +197,12 @@ def _assign(template, config, now, *, preserve_existing=False):
             row.checkin_code = ""
         row.assigned_session = slot
     template.allocation_due = None
-    if _closed(template, now):
-        template.sessions_locked = True
-
-
-def allocation_due(template, now):
-    return not template.sessions_locked and (_closed(template, now) or
-            (template.allocation_due is not None and now >= template.allocation_due))
 
 
 def prepare_write(template):
-    """Freeze the pre-existing roster before a late mutation can change it."""
+    """Read the current schedule and roster under the SQLite writer lock."""
     lock_template(template)
-    now = questionnaire_now()
-    question = session_config(template)
-    if allocation_due(template, now):
-        _assign(template, question, now)
-    return now
+    return questionnaire_now()
 
 
 def changed(template, now=None):
@@ -223,7 +236,7 @@ def migrate_legacy_sessions(*, commit=True):
                 if row.assigned_session in by_name:
                     row.assigned_session = by_name[row.assigned_session]
         template.sessions = [dict(s) for s in (slots or default_config(template.questionnaire_id)["slots"])]
-        if len(template.sessions) == 1 and template.record_id and not template.sessions[0]["record_id"]:
+        if len(template.sessions) == 1 and template.record_id and not template.sessions[0].get("record_id"):
             template.sessions = [{**template.sessions[0], "record_id": template.record_id}]
         valid_ids = {s["id"] for s in template.sessions}
         if template.open_sessions is None or (not slots and template.checkin_open):
@@ -232,11 +245,8 @@ def migrate_legacy_sessions(*, commit=True):
             template.open_sessions = [key for key in template.open_sessions if key in valid_ids]
         template.checkin_open = bool(template.open_sessions)
         _assign(template, session_config(template), questionnaire_now(), preserve_existing=True)
-    if pending and commit:
-        db.session.commit()
-
-
-def settle_for_read(template):
-    if session_config(template) and allocation_due(template, questionnaire_now()):
-        prepare_write(template)
+    deferred = ActivityQuestionnaire.query.filter(ActivityQuestionnaire.allocation_due.isnot(None)).all()
+    for template in deferred:
+        changed(template)
+    if (pending or deferred) and commit:
         db.session.commit()

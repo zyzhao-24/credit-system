@@ -14,7 +14,6 @@ interface RegistrationStatusProps {
   status: "active" | "cancelled";
   absent?: boolean;
   failed?: boolean;
-  pending?: boolean;
   missingChoices?: boolean;
   isEnded: boolean;
   isSelected: boolean;
@@ -22,14 +21,13 @@ interface RegistrationStatusProps {
 }
 
 /** 问卷报名状态徽章：已取消 > 已截止（成功/失败）> 候补 > 成功。 */
-export function RegistrationBadge({ status, absent, failed, pending, missingChoices, isEnded, isSelected, isWaitlist }: RegistrationStatusProps) {
+export function RegistrationBadge({ status, absent, failed, missingChoices, isEnded, isSelected, isWaitlist }: RegistrationStatusProps) {
   if (status === "cancelled") {
     return <Badge variant="unqualified">已取消</Badge>;
   }
   if (absent) return <Badge variant="ended">不占名额</Badge>;
   if (missingChoices) return <Badge variant="waitlist">待补场次</Badge>;
   if (failed) return <Badge variant="unqualified">报名失败</Badge>;
-  if (pending) return <Badge variant="waitlist">待统一分配</Badge>;
   if (isEnded) {
     return isSelected ? (
       <Badge variant="qualified">✓ 成功</Badge>

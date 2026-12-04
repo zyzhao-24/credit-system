@@ -126,6 +126,7 @@ export function QuestionnaireDesignerPage() {
   const [preview, setPreview] = useState(false);
   const [selectedQid, setSelectedQid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const loadedContent = useRef("");
   const editorRef = useRef<BodyEditorHandle>(null);
 
   const loadRecords = useCallback((targetActivityId: string) => {
@@ -161,7 +162,8 @@ export function QuestionnaireDesignerPage() {
           return;
         }
         setExisting(template);
-        setSlots(template.sessions.map(({id, name, time, record_id, capacity}) => ({id, name, time, record_id, capacity})));
+        const editableSlots = template.sessions.map(({id, name, time, record_id, capacity}) => ({id, name, time, record_id, capacity}));
+        setSlots(editableSlots);
         setActivityId(template.activity_id);
         setRecordId(template.record_id ?? "");
         if (template.activity_id) loadRecords(template.activity_id);
@@ -172,9 +174,13 @@ export function QuestionnaireDesignerPage() {
         const loadedQuestions: CustomQuestion[] = JSON.parse(
           JSON.stringify(template.custom_questions ?? []),
         );
-        setQuestions(loadedQuestions.filter(q => q.question_type !== "description").map(q =>
-          q.question_type === "date" ? {...q, question_type: "datetime", datetime_mode: "date"} : q));
-        setBody(bodyOf(template));
+        const editableQuestions: CustomQuestion[] = loadedQuestions.filter(q => q.question_type !== "description").map(q =>
+          q.question_type === "date" ? {...q, question_type: "datetime", datetime_mode: "date"} : q);
+        const documentBody = bodyOf(template);
+        loadedContent.current = JSON.stringify([template.title, template.activity_id, String(template.max_participants),
+          editableSlots, editableQuestions, documentBody]);
+        setQuestions(editableQuestions);
+        setBody(documentBody);
       })
       .catch((error) => toast.error(errorMessage(error, "加载问卷失败")))
       .finally(() => setLoading(false));
@@ -236,7 +242,36 @@ export function QuestionnaireDesignerPage() {
 
   const boundCategories = [...new Set(slots.flatMap(s => records.find(r => r.record_id === s.record_id)?.categories ?? []))];
 
+  const updatedDates = {
+    ...(existing && startTime !== toDatetimeLocal(existing.start_time) ? {start_time: startTime} : {}),
+    ...(existing && endTime !== toDatetimeLocal(existing.end_time) ? {end_time: endTime} : {}),
+  };
+
+  const saveDates = async (returnToList = false) => {
+    if (!existing) return;
+    if (!Object.keys(updatedDates).length) {
+      if (returnToList) navigate("/admin/questionnaires");
+      else toast.info("报名时间没有变化");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await updateQuestionnaireTemplate(existing.questionnaire_id, updatedDates);
+      if (!result.success) { toast.error(result.message || "保存报名时间失败"); return; }
+      setExisting({...existing, start_time: startTime, end_time: endTime});
+      toast.success("报名时间已保存");
+      if (returnToList) navigate("/admin/questionnaires");
+    } catch (error) {
+      toast.error(errorMessage(error, "保存报名时间失败"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const save = async () => {
+    if (existing && loadedContent.current === JSON.stringify([title, activityId, maxParticipants, slots, questions, body])) {
+      return saveDates(true);
+    }
     if (!title.trim()) return toast.error("请输入问卷标题");
     if (!startTime || !endTime) return toast.error("请设置问卷时间");
     const questionError = validateQuestions(questions);
@@ -254,18 +289,17 @@ export function QuestionnaireDesignerPage() {
     try {
       const payload = {
         title: title.trim(),
-        start_time: startTime,
-        end_time: endTime,
         max_participants: parseInt(maxParticipants, 10) || 0,
-        record_id: activityId ? recordId : "",
+        activity_id: activityId,
+        record_id: activityId ? (slots.length === 1 ? slots[0].record_id : recordId) : "",
         sessions: slots,
         custom_questions: questions,
         body,
       };
       const result =
         isEdit && existing
-          ? await updateQuestionnaireTemplate(existing.questionnaire_id, payload)
-          : await createQuestionnaireTemplate({ ...payload, activity_id: activityId });
+          ? await updateQuestionnaireTemplate(existing.questionnaire_id, {...payload, ...updatedDates})
+          : await createQuestionnaireTemplate({...payload, start_time: startTime, end_time: endTime});
       if (result.success) {
         toast.success(
           isEdit
@@ -309,7 +343,7 @@ export function QuestionnaireDesignerPage() {
       {/* 元数据栏 */}
       <Card className="mb-4 p-4">
         <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-4">
-          {isEdit ? (
+          {isEdit && !isSystemAdmin ? (
             <Field label="活动">
               <Input value={activityName || "无（独立问卷）"} readOnly />
             </Field>
@@ -337,7 +371,7 @@ export function QuestionnaireDesignerPage() {
               </Select>
             </Field>
           )}
-          <fieldset className="col-span-full" disabled={existing?.is_ended}><QuestionnaireSessionEditor value={slots} onChange={setSlots} records={records}/></fieldset>
+          <div className="col-span-full"><QuestionnaireSessionEditor value={slots} onChange={setSlots} records={records} lockedIds={isSystemAdmin ? [] : existing?.checked_in_slot_ids}/></div>
           <Field label="问卷标题" required>
             <Input
               value={title}
@@ -358,6 +392,7 @@ export function QuestionnaireDesignerPage() {
               value={endTime}
               onChange={(e) => setEndTime(e.target.value)}
             />
+            {existing && <Button type="button" variant="link" size="sm" disabled={submitting} onClick={() => saveDates()}>仅保存报名时间</Button>}
           </Field>
           <Field label="最大报名人数（0 不限）">
             <Input

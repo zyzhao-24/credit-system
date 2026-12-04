@@ -101,8 +101,8 @@ def test_window_and_required_profile(app, database, seed_legacy_payload, minimal
     assert response["registration_open"]
     template.status = "closed"
     database.session.commit()
-    assert not client.put(f"/api/student/questionnaire/update/{rid}", json=payload, headers=student).json["success"]
-    assert not client.post(f"/api/student/questionnaire/cancel/{rid}", headers=student).json["success"]
+    assert client.put(f"/api/student/questionnaire/update/{rid}", json=payload, headers=student).json["success"]
+    assert client.get(available, headers=student).json["questionnaires"]
     template.status = "active"
     template.end_time = now - timedelta(seconds=1)
     database.session.commit()

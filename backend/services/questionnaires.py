@@ -158,16 +158,16 @@ def parse_form_datetime(value: str) -> datetime | None:
         return parsed
 
 
-def validate_template_window(start_value: str, end_value: str) -> tuple[datetime | None, datetime | None, str | None]:
+def validate_template_window(start_value: str | datetime, end_value: str | datetime) -> tuple[datetime | None, datetime | None, str | None]:
     if not start_value or not end_value:
         return None, None, "请设置问卷时间"
     try:
-        start = parse_form_datetime(start_value)
-        end = parse_form_datetime(end_value)
-    except ValueError:
+        start = start_value if isinstance(start_value, datetime) else parse_form_datetime(start_value)
+        end = end_value if isinstance(end_value, datetime) else parse_form_datetime(end_value)
+    except (TypeError, ValueError):
         return None, None, "时间格式不正确"
     if start is None or end is None:
-        return None, None, "请设置问卷时间"
+        return None, None, "时间格式不正确"
     if start >= end:
         return None, None, "开始时间必须早于结束时间"
     return start, end, None
@@ -180,8 +180,8 @@ def questionnaire_now() -> datetime:
 
 def next_window_change(templates, now):
     """Delay until the next boundary, including the inclusive closing instant."""
-    changes = (boundary for item in templates if item.status == "active"
-               for boundary in (item.start_time, item.end_time + timedelta(milliseconds=1), item.allocation_due)
+    changes = (boundary for item in templates
+               for boundary in (item.start_time, item.end_time + timedelta(milliseconds=1))
                if boundary is not None and boundary > now)
     upcoming = min(changes, default=None)
     return max(1, int((upcoming - now).total_seconds() * 1000) + 1) if upcoming else None
@@ -189,8 +189,6 @@ def next_window_change(templates, now):
 
 def registration_state(template: ActivityQuestionnaire, now: datetime | None = None) -> str:
     now = now or questionnaire_now()
-    if template.status != "active":
-        return "closed"
     if now < template.start_time:
         return "scheduled"
     if now > template.end_time:
@@ -315,7 +313,8 @@ def record_categories(template: ActivityQuestionnaire, choices=None) -> list[str
             record = db.session.get(Record, slot["record_id"]) if slot["record_id"] else None
             if record and record.activity_id == template.activity_id:
                 categories.update(dict.fromkeys(record.categories))
-        return list(categories)
+        if categories or any(s["record_id"] for s in config["slots"]):
+            return list(categories)
 
     record = bound_record(template)
     return list(record.categories) if record else []
@@ -333,7 +332,9 @@ def category_order(template, data, choices=None, *, allow_missing=False):
         # Old clients submitted only the first preference. Complete their
         # ordering deterministically using the record order.
         first = data.get("intended_category", "")
-        if first and first != "无" and first not in options:
+        if first == "无" and first not in options:
+            return "无", [], None
+        if first and first not in options:
             return "", [], "意向类别不属于所选场次"
         requested = ([first] if first in options else []) + [v for v in options if v != first]
     if allow_missing and requested == []:
@@ -401,7 +402,10 @@ def _choice_value_ok(question: dict[str, Any], value: Any) -> bool:
     if value in question.get("options", []):
         return True
     # 允许"其他"时接受自由填写（前缀标识，防止伪造固定选项）
-    return bool(question.get("allow_other")) and isinstance(value, str) and value.startswith(OTHER_PREFIX) and len(value) > len(OTHER_PREFIX)
+    if not question.get("allow_other") or not isinstance(value, str) or not value.startswith(OTHER_PREFIX):
+        return False
+    other = value[len(OTHER_PREFIX):]
+    return bool(other.strip()) and len(other) <= 500
 
 
 def validate_answers(questions: list[dict[str, Any]], answers: dict[str, Any]) -> str | None:

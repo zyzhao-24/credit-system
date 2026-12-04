@@ -276,10 +276,11 @@ export async function deleteStudent(studentId: string): Promise<BasicResponse> {
   return data;
 }
 
-export async function uploadBatchXlsx(path: string, file: File, selectedIds?: string[]): Promise<BatchImportResult> {
+export async function uploadBatchXlsx(path: string, file: File, selectedIds?: string[], nameSelections?: Record<string, string>): Promise<BatchImportResult> {
   const form = new FormData();
   form.append("file", file);
   if (selectedIds) form.append("student_ids", JSON.stringify(selectedIds));
+  if (nameSelections) form.append("name_selections", JSON.stringify(nameSelections));
   return (await api.post<BatchImportResult>(path, form, {timeout:180_000})).data;
 }
 
@@ -616,13 +617,14 @@ export async function createQuestionnaireTemplate(payload: {
 export async function updateQuestionnaireTemplate(
   questionnaireId: string,
   payload: {
-    title: string;
-    start_time: string;
-    end_time: string;
-    max_participants: number;
+    activity_id?: string;
+    title?: string;
+    start_time?: string;
+    end_time?: string;
+    max_participants?: number;
     record_id?: string;
-    sessions: QuestionnaireSlot[];
-    custom_questions: CustomQuestion[];
+    sessions?: QuestionnaireSlot[];
+    custom_questions?: CustomQuestion[];
     body?: QuestionnaireBody;
   },
 ): Promise<BasicResponse & { version?: number }> {

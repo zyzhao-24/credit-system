@@ -377,6 +377,7 @@ export interface AllStudentCredits {
 }
 
 export interface AdminQuestionnaireTemplate {
+  checked_in_slot_ids: string[];
   sessions: RegistrationSlot[];
   allocation_due?: string;
   registration_state: "open" | "closed" | "ended" | "scheduled";
@@ -511,6 +512,7 @@ export interface AdminResponse {
 }
 
 export interface BatchImportResult {
+  ambiguous_names?: {line: number; name: string; student_ids: string[]; credits: string}[];
   success: boolean;
   added: number;
   updated: number;

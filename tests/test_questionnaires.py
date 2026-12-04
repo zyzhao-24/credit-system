@@ -769,12 +769,12 @@ def test_questionnaire_permissions(app, database, seed_legacy_payload, minimal_p
     # 状态修改与删除：同规则
     assert client.put(
         "/api/admin/questionnaire/update",
-        json={"questionnaire_id": bound_id, "status": "closed"},
+        json={"questionnaire_id": bound_id, "end_time": end},
         headers={"Authorization": outsider},
     ).status_code == 403
     assert client.put(
         "/api/admin/questionnaire/update",
-        json={"questionnaire_id": bound_id, "status": "closed"},
+        json={"questionnaire_id": bound_id, "end_time": end},
         headers={"Authorization": editor},
     ).get_json()["success"] is True
     assert client.delete(

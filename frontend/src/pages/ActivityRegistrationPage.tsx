@@ -255,7 +255,7 @@ function AvailableCard({
       <div className="flex items-start justify-between mb-3">
         <h3 className="text-lg font-semibold text-[#1976d2]">📋 {questionnaire.title}</h3>
         {questionnaire.is_registered ? (
-          questionnaire.absent ? <Badge variant="ended">已标记缺席</Badge> : questionnaire.allocation_failed ? <Badge variant="unqualified">报名失败</Badge> : questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.allocation_pending ? <Badge variant="waitlist">待统一分配</Badge> : questionnaire.is_waitlist ? (
+          questionnaire.absent ? <Badge variant="ended">已标记缺席</Badge> : questionnaire.allocation_failed ? <Badge variant="unqualified">报名失败</Badge> : questionnaire.needs_session_choices ? <Badge variant="waitlist">待补场次</Badge> : questionnaire.is_waitlist ? (
             <Badge variant="waitlist">候补</Badge>
           ) : (
             <Badge variant="qualified">成功</Badge>
@@ -282,7 +282,7 @@ function AvailableCard({
       <div className="mt-4">
         {questionnaire.is_registered ? (
           <Button disabled className="w-full">
-            {questionnaire.absent ? "已标记缺席" : questionnaire.allocation_failed ? "报名失败" : questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.allocation_pending ? "已提交，待分配" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
+            {questionnaire.absent ? "已标记缺席" : questionnaire.allocation_failed ? "报名失败" : questionnaire.needs_session_choices ? "已报名，待补场次" : questionnaire.is_waitlist ? "已加入候补" : "报名成功"}
           </Button>
         ) : (
           <Button className="w-full" onClick={onRegister}>
@@ -320,7 +320,7 @@ function RegistrationCard({
           ) : null}
           <RegistrationBadge
             status={registration.status}
-            absent={registration.absent} failed={registration.allocation_failed} missingChoices={registration.needs_session_choices} pending={registration.allocation_pending}
+            absent={registration.absent} failed={registration.allocation_failed} missingChoices={registration.needs_session_choices}
             isEnded={registration.is_ended}
             isSelected={registration.is_selected}
             isWaitlist={registration.is_waitlist}
@@ -410,7 +410,8 @@ function FillDialog({
 
   const submit = async () => {
     if (slots.length > 1 && !sessionChoices.length) return toast.error("请至少选择一个可参加的场次");
-    for (const question of questionnaire.custom_questions ?? []) {
+    const questionsToValidate = existing && answers === existing.custom_answers ? [] : questionnaire.custom_questions ?? [];
+    for (const question of questionsToValidate) {
       if (question.question_type === "description") continue;
       const answer = answers[question.question_id]?.answer;
       const empty =
@@ -422,7 +423,7 @@ function FillDialog({
         return;
       }
     }
-    const answerError = validateAnswers(questionnaire.custom_questions ?? [], answers);
+    const answerError = validateAnswers(questionsToValidate, answers);
     if (answerError) {
       toast.error(answerError);
       return;

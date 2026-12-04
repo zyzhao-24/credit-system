@@ -60,8 +60,7 @@ def test_capacity_reasons_and_deadline(app, database, seed_legacy_payload, minim
             assert mine(qid)["allocation_reasons"] == ["choices_full"]
         if qid == "both":
             q.status = "closed"
-        else:
-            q.end_time = now-timedelta(seconds=1)
+        q.end_time = now-timedelta(seconds=1)
         database.session.commit()
         final = mine(qid)
         assert final["allocation_failed"] == bool(reasons) and not final["is_waitlist"]

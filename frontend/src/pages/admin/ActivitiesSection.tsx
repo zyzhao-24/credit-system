@@ -991,7 +991,7 @@ function RecordDetailDialog({
             <p>目标记录：{record.record_name}。可用类别：{record.categories.join("、") || "无"}。</p>
             <p>{batchUpdateOpen ? "模板已预填选中条目的原值。只填写新学分或新类别，空白保留原值。" :
               batchCheckinOpen ? "模板已预填当前已签到且未录分的学生。填写学分的行才会录入，类别留空默认全选。" :
-              "每行填写学号或姓名、学分。姓名相同的学生均会匹配；类别留空默认全选。"} 多个类别请用顿号分隔。</p>
+              "每行填写学号或姓名、学分。遇到重名时按行选择学号；类别留空默认全选。"} 多个类别请用顿号分隔。</p>
           </BatchXlsxDialog>}
           <EditEntryDialog
             target={editTarget}

@@ -66,12 +66,13 @@ def test_slot_ids_categories_checkin_and_manual_credit_defaults(app, database, s
     entry = client.post("/api/admin/entries",headers=admin,json={"record_id":"rec-2","student_id":"1002","credits":1}).json
     assert database.session.get(Entry,entry["entry_id"]).categories == list(r2.categories)
     # Reusing option IDs on another questionnaire must not share seats or check-in gates.
-    assert client.put("/api/admin/questionnaire/update", headers=admin, json={
-        "questionnaire_id":"test-slots", "status":"closed"}).json["success"]
+    assert client.put("/api/admin/questionnaire/template/test-slots", headers=admin, json={
+        "start_time": (now-timedelta(days=2)).strftime("%Y-%m-%dT%H:%M"),
+        "end_time": (now-timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")}).json["success"]
     slots[0]["capacity"] = 1
     other = client.post("/api/admin/questionnaire/create_template", headers=admin, json={
-        "activity_id":"activity-1","title":"补充报名","sessions":slots,"start_time":q.start_time.strftime("%Y-%m-%dT%H:%M"),
-        "end_time":q.end_time.strftime("%Y-%m-%dT%H:%M")}).json["questionnaire_id"]
+        "activity_id":"activity-1","title":"补充报名","sessions":slots,"start_time":definition["start_time"],
+        "end_time":definition["end_time"]}).json["questionnaire_id"]
     database.session.add(Student(student_id="1009", name="补录", phone="13800000009",wechat="t",password_hash="unused"))
     database.session.commit()
     bulk = f"/api/admin/questionnaire/{other}/registrations/batch"

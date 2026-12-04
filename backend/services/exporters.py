@@ -17,6 +17,14 @@ from flask import send_file
 FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
+# XML 1.0 text that can be serialized in an XLSX worksheet.
+_INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def excel_value(value: Any):
+    return _INVALID_XML.sub("", value)[:32767] if isinstance(value, str) else value
+
+
 def safe_csv_value(value: Any) -> str:
     text = "" if value is None else str(value)
     if text.startswith(FORMULA_PREFIXES):
@@ -37,7 +45,7 @@ def csv_file_response(filename: str, header: Sequence[Any], rows: Iterable[Seque
         output,
         mimetype="text/csv; charset=utf-8",
         as_attachment=True,
-        download_name=filename,
+        download_name=" ".join(excel_value(filename).splitlines()),
     )
 
 
@@ -49,14 +57,14 @@ def xlsx_file_response(
 ):
     workbook = openpyxl.Workbook()
     worksheet = workbook.active
-    worksheet.title = re.sub(r"[\\/*?:\[\]]", "_", sheet_title)[:31] or "数据"
+    worksheet.title = re.sub(r"[\\/*?:\[\]]", "_", excel_value(sheet_title))[:31] or "数据"
     # None 写空串；数字保持数字类型（导出列可排序），字符串原样写入
-    worksheet.append(["" if value is None else value for value in header])
+    worksheet.append(["" if value is None else excel_value(value) for value in header])
     for cell in worksheet[1]:
         cell.font = Font(bold=True)
         cell.alignment = Alignment(horizontal="center")
     for row in rows:
-        worksheet.append(["" if value is None else value for value in row])
+        worksheet.append(["" if value is None else excel_value(value) for value in row])
 
     # 公式注入中和：openpyxl 默认把以 = 开头的字符串写成公式单元格（quotePrefix
     # 不足以阻止，实测仍写入 <f>）；把这类单元格强制改回字符串类型，
@@ -77,5 +85,5 @@ def xlsx_file_response(
         output,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name=filename,
+        download_name=" ".join(excel_value(filename).splitlines()),
     )

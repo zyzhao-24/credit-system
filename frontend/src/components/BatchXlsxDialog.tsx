@@ -5,7 +5,7 @@ import { uploadBatchXlsx } from "@/api/service";
 import type { BatchImportResult } from "@/api/types";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent } from "./ui/dialog";
-import { Input } from "./ui/input";
+import { Input, Select } from "./ui/input";
 
 export function BatchXlsxDialog({ title, endpoint, selectedIds, children, onApplied, onClose }: {
   title: string;
@@ -19,6 +19,8 @@ export function BatchXlsxDialog({ title, endpoint, selectedIds, children, onAppl
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [inputKey, setInputKey] = useState(0);
+  const [ambiguous, setAmbiguous] = useState<NonNullable<BatchImportResult["ambiguous_names"]>>([]);
+  const [nameSelections, setNameSelections] = useState<Record<string, string>>({});
 
   const download = async () => {
     try {
@@ -32,9 +34,13 @@ export function BatchXlsxDialog({ title, endpoint, selectedIds, children, onAppl
     setBusy(true);
     setErrors([]);
     try {
-      const result = await uploadBatchXlsx(endpoint, file, selectedIds);
+      const result = await uploadBatchXlsx(endpoint, file, selectedIds, ambiguous.length ? nameSelections : undefined);
+      if (result.ambiguous_names?.length) {
+        setAmbiguous(result.ambiguous_names);
+        return;
+      }
       if (!result.success) {
-        setErrors([result.message || "导入失败"]);
+        setErrors([result.message || "导入失败", ...(result.errors ?? [])]);
         return;
       }
       const skipped = result.errors ?? [];
@@ -52,6 +58,27 @@ export function BatchXlsxDialog({ title, endpoint, selectedIds, children, onAppl
       setBusy(false);
     }
   };
+
+  if (ambiguous.length) return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <DialogContent title="确认重名学生">
+      <p className="text-sm text-slate-600">请为每一行选择一名学生。确认后整份表格一起入账。</p>
+      {ambiguous.map(row => <label key={row.line} className="mt-3 block text-sm font-medium">
+        第 {row.line} 行 · {row.name} · {row.credits} 学分
+        <Select disabled={busy} value={nameSelections[row.line] ?? ""}
+          onChange={e => setNameSelections({...nameSelections, [row.line]:e.target.value})}>
+          <option value="">请选择学号</option>
+          {row.student_ids.map(id => <option key={id} value={id}>{id} · {row.name}</option>)}
+        </Select>
+      </label>)}
+      {errors.map(error => <p role="alert" key={error} className="mt-2 text-sm text-danger">{error}</p>)}
+      <div className="mt-4 flex gap-2">
+        <Button disabled={busy || ambiguous.some(row => !nameSelections[row.line])} onClick={upload}>
+          {busy ? "正在导入…" : "确认并导入"}
+        </Button>
+        <Button variant="secondary" disabled={busy} onClick={onClose}>取消导入</Button>
+      </div>
+    </DialogContent>
+  </Dialog>;
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent title={title}>

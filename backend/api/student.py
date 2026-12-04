@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from backend.services.questionnaires import questionnaire_now
 
 from flask import Blueprint, g, jsonify, request
 
@@ -153,6 +153,8 @@ def get_profile():
 @require_student
 def update_profile():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or any(not isinstance(data.get(key, ""), str) for key in ("phone", "wechat", "suggestion")):
+        return _error("报名资料必须是文本", 400)
     phone = data.get("phone", "").strip()
     wechat = data.get("wechat", "").strip()
     suggestion = data.get("suggestion", "").strip()
@@ -165,7 +167,7 @@ def update_profile():
     student.phone = phone
     student.wechat = wechat
     student.suggestion = suggestion
-    student.info_updated_at = datetime.now()
+    student.info_updated_at = questionnaire_now()
     db.session.commit()
     return jsonify({"success": True, "message": "更新成功"})
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from backend.services.questionnaires import questionnaire_now
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func
@@ -125,7 +125,7 @@ def submit_feedback():
         type=feedback_type,
         content="",
         status="pending",
-        created_at=datetime.now(),
+        created_at=questionnaire_now(),
     )
 
     if feedback_type == "bug":
@@ -460,7 +460,7 @@ def handle_feedback(feedback_id: str):
     item.outcome = outcome
     item.adjustment = adjustment
     item.handled_by = g.current_identity.get("sub", "")
-    item.handled_at = datetime.now()
+    item.handled_at = questionnaire_now()
     db.session.commit()
     return jsonify({"success": True, "message": message})
 

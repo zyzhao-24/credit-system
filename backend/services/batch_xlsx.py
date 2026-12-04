@@ -12,6 +12,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from flask import request, send_file
 
+from backend.services.exporters import excel_value
+
 STUDENT_HEADER = ("学号", "姓名", "密码", "手机号", "微信号", "建议")
 ENTRY_HEADERS = {
     "add": ("学号或姓名", "学分", "类别"),
@@ -26,20 +28,21 @@ def template_file(name, headers, rows=()):
     sheet = book.active
     sheet.title = "录入数据"
     sheet.freeze_panes = "A2"
-    sheet.append(headers)
+    sheet.append([excel_value(label) for label in headers])
     for idx, label in enumerate(headers, 1):
         dim = sheet.column_dimensions[get_column_letter(idx)]
         dim.width = min(60, max(16, len(label) * 1.7 + 4))
         dim.number_format = ("yyyy-mm-dd hh:mm" if label == "报名时间" else
                              "General" if label in {"学分", "原学分", "新学分"} else "@")
         cell = sheet.cell(1, idx)
+        cell.data_type = "s"
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="315879")
     for row_number, row in enumerate(rows, 2):
         for column, value in enumerate(row, 1):
             if value is None:
                 continue
-            cell = sheet.cell(row_number, column, value)
+            cell = sheet.cell(row_number, column, excel_value(value))
             if isinstance(value, str):
                 cell.data_type = "s"
             cell.number_format = sheet.column_dimensions[cell.column_letter].number_format
@@ -47,12 +50,13 @@ def template_file(name, headers, rows=()):
     book.save(stream)
     book.close()
     stream.seek(0)
-    filename = " ".join(name.splitlines()).replace("/", "_").replace(chr(92), "_") + ".xlsx"
+    filename = " ".join(excel_value(name).splitlines()).replace("/", "_").replace(chr(92), "_") + ".xlsx"
     return send_file(stream, as_attachment=True, download_name=filename,
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 def _compare_header(expected, actual):
+    expected = [excel_value(label) for label in expected]
     for i in range(max(len(expected), len(actual))):
         if i >= len(expected):
             raise ValueError(f"表头不一致：多出第 {i + 1} 列，请使用原模板")

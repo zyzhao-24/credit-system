@@ -20,13 +20,6 @@ class ActivityQuestionnaire(db.Model):
 
     __tablename__ = "activity_questionnaires"
     __table_args__ = (
-        # 同一活动只允许一个进行中的报名问卷；独立问卷（activity_id=''）不受此限
-        db.Index(
-            "uq_activity_questionnaires_one_active",
-            "activity_id",
-            unique=True,
-            sqlite_where=db.text("status = 'active' AND activity_id != ''"),
-        ),
         db.CheckConstraint("status IN ('active', 'closed')", name="ck_activity_questionnaires_status"),
     )
 
@@ -57,9 +50,11 @@ class ActivityQuestionnaire(db.Model):
     archived_session_config = db.Column(db.JSON, nullable=True)
     checkin_rounds = db.Column(db.JSON(none_as_null=True), nullable=True, default=dict)
     open_sessions = db.Column(db.JSON, nullable=True, default=list)
+    # Legacy storage for round-tripping old backups. Live allocation reads end_time.
     sessions_locked = db.Column(db.Boolean, nullable=False, default=False)
     allocation_due = db.Column(db.DateTime, nullable=True)
     created_time = db.Column(db.DateTime, nullable=True)
+    # Registration availability is derived from start_time and end_time on each request.
     status = db.Column(db.String(20), nullable=False, default="active")
 
     @property

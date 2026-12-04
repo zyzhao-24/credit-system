@@ -165,16 +165,8 @@ def _ensure_schema(app: Flask) -> None:
                     """
                 )
                 connection.exec_driver_sql("DROP TABLE activity_categories")
-            # 独立问卷（activity_id=''）不受"同一活动一个进行中问卷"限制：
-            # 重建部分唯一索引以排除空 activity_id（幂等，可重复执行）
+            # Registration reads the window directly. Old status flags must not constrain date edits.
             connection.exec_driver_sql("DROP INDEX IF EXISTS uq_activity_questionnaires_one_active")
-            connection.exec_driver_sql(
-                """
-                CREATE UNIQUE INDEX uq_activity_questionnaires_one_active
-                ON activity_questionnaires (activity_id)
-                WHERE status = 'active' AND activity_id != ''
-                """
-            )
 
         from backend.services.session_allocation import migrate_legacy_sessions
         migrate_legacy_sessions()
@@ -242,7 +234,7 @@ def _install_security_headers(app: Flask, csp: str) -> None:
 _SPA_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     # qr-scanner runs its bundled fallback decoder in a local Blob worker.
-    "img-src 'self' data:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:"
+    "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:"
 )
 # 本机维护台是手写的内联样式页面，无脚本
 _CONSOLE_CSP = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:"

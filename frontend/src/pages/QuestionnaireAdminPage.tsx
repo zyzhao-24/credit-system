@@ -479,7 +479,7 @@ function TemplateDetailView({
                   <TableCell className="text-center">
                     <RegistrationBadge
                       status={response.status}
-                      absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
+                      absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} isEnded={response.is_ended}
                       isSelected={response.is_selected}
                       isWaitlist={response.is_waitlist}
                     />
@@ -692,7 +692,7 @@ function ResponseDetailDialog({
                 <strong>状态：</strong>
                 <RegistrationBadge
                   status={response.status}
-                  absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} pending={response.allocation_pending} isEnded={response.is_ended}
+                  absent={response.absent} failed={response.allocation_failed} missingChoices={response.needs_session_choices} isEnded={response.is_ended}
                   isSelected={response.is_selected}
                   isWaitlist={response.is_waitlist}
                 />

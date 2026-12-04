@@ -24,8 +24,9 @@ from backend.models import (
 )
 from backend.services.batch_xlsx import ENTRY_HEADERS, list_value, read_rows, template_file
 from backend.services.legacy_import import DATETIME_FORMAT
+from backend.services.questionnaires import questionnaire_now
 from backend.services.permissions import check_activity_edit_permission
-from backend.services.session_allocation import prepare_write, session_config, settle_for_read
+from backend.services.session_allocation import checked_in_seats, prepare_write, session_config
 from backend.services.ranking import active_rank_map, response_payload
 
 
@@ -46,6 +47,10 @@ def _dt(value) -> str:
 
 
 def _activity_payload(activity: Activity, identity: dict[str, Any]) -> dict[str, Any]:
+    now = questionnaire_now()
+    live = ActivityQuestionnaire.query.filter_by(activity_id=activity.activity_id).filter(
+        ActivityQuestionnaire.start_time <= now, ActivityQuestionnaire.end_time >= now
+    ).all()
     payload = {
         "activity_id": activity.activity_id,
         "name": activity.name,
@@ -54,13 +59,13 @@ def _activity_payload(activity: Activity, identity: dict[str, Any]) -> dict[str,
         "department": activity.department,
         "created_by": activity.created_by or "",
         "allowed_editors": activity.allowed_editors,
-        "has_questionnaire": activity.has_questionnaire,
-        "questionnaire_start": _dt(activity.questionnaire_start),
-        "questionnaire_end": _dt(activity.questionnaire_end),
-        "max_participants": activity.max_participants,
+        "has_questionnaire": bool(live),
+        "questionnaire_start": _dt(min((q.start_time for q in live), default=None)),
+        "questionnaire_end": _dt(max((q.end_time for q in live), default=None)),
+        "max_participants": sum(q.max_participants for q in live) if all(q.max_participants for q in live) else 0,
         "can_edit": check_activity_edit_permission(identity, activity.activity_id),
     }
-    if activity.has_questionnaire:
+    if live:
         payload["current_participants"] = (
             QuestionnaireResponse.query.join(
                 ActivityQuestionnaire,
@@ -68,7 +73,8 @@ def _activity_payload(activity: Activity, identity: dict[str, Any]) -> dict[str,
             )
             .filter(
                 ActivityQuestionnaire.activity_id == activity.activity_id,
-                ActivityQuestionnaire.status == "active",
+                ActivityQuestionnaire.start_time <= now,
+                ActivityQuestionnaire.end_time >= now,
                 QuestionnaireResponse.absent.is_(False),
                 QuestionnaireResponse.status == "active",
             )
@@ -98,6 +104,16 @@ def _record_or_error(record_id: str):
     if not check_activity_edit_permission(g.current_identity, record.activity_id):
         return None, _error("无权限编辑此活动", 403)
     return record, None
+
+
+def _has_checked_binding(activity_id, record_ids):
+    # Take the SQLite writer lock before checking attendance and unlinking records.
+    Activity.query.filter_by(activity_id=activity_id).update({Activity.position: Activity.position}, synchronize_session=False)
+    for template in ActivityQuestionnaire.query.filter_by(activity_id=activity_id):
+        locked = checked_in_seats(template)
+        if any(s["record_id"] in record_ids and s["id"] in locked for s in session_config(template)["slots"]):
+            return True
+    return False
 
 
 @admin_activities_bp.route("/api/admin/activities", methods=["GET", "POST", "PUT", "DELETE"])
@@ -161,6 +177,9 @@ def manage_activities():
         return _error("活动不存在")
     if not check_activity_edit_permission(identity, activity_id):
         return _error("无权限删除此活动", 403)
+    if _has_checked_binding(activity_id, {r.record_id for r in activity.records}):
+        db.session.rollback()
+        return _error("活动中有已签到场次绑定的记录，不能删除该活动")
     db.session.delete(activity)
     db.session.commit()
     return jsonify({"success": True})
@@ -225,12 +244,17 @@ def manage_records():
     record, error = _record_or_error(data.get("record_id", ""))
     if error:
         return error
+    if _has_checked_binding(record.activity_id, {record.record_id}):
+        db.session.rollback()
+        return _error("该记录已绑定到有学生签到的场次，不能删除")
     for template in ActivityQuestionnaire.query.filter_by(activity_id=record.activity_id):
         slots = session_config(template)["slots"]
         if any(slot["record_id"] == record.record_id for slot in slots):
             if record.categories:
                 template.version = (template.version or 1) + 1
             template.sessions = [{**slot, "record_id": ""} if slot["record_id"] == record.record_id else slot for slot in slots]
+        if template.record_id == record.record_id:
+            template.record_id = ""
     db.session.delete(record)
     db.session.commit()
     return jsonify({"success": True})
@@ -380,8 +404,6 @@ def _checked_in_missing(record, *, writing=False):
     for template in templates:
         if writing:
             prepare_write(template)
-        else:
-            settle_for_read(template)
         ranks = active_rank_map(template.questionnaire_id)
         bindings = {s["id"]:s["record_id"] for s in (session_config(template) or {}).get("slots", [])}
         responses = (
@@ -441,6 +463,35 @@ def entry_template(record_id, mode):
     return template_file(record.record_name + "_" + title + "模板", ENTRY_HEADERS[mode], rows)
 
 
+def _resolve_credit_names(rows, selections):
+    """Resolve each name under the import's writer lock, before changing any entries."""
+    if not isinstance(selections, dict) or not all(isinstance(v, str) for v in selections.values()):
+        raise ValueError("重名确认格式不正确")
+    remaining = dict(selections)
+    candidates_by_name = {}
+    resolved = {}
+    ambiguous = []
+    for line, row in rows:
+        name = row.get("学号或姓名", "")
+        if not name or name.isdigit():
+            continue
+        if name not in candidates_by_name:
+            candidates_by_name[name] = [s.student_id for s in Student.query.filter_by(name=name).order_by(Student.student_id)]
+        ids = candidates_by_name[name]
+        selected = remaining.pop(str(line), None)
+        if selected is not None:
+            if selected not in ids:
+                raise ValueError(f"第 {line} 行：所选学号与姓名不匹配，请重新上传并确认")
+            resolved[line] = selected
+        elif len(ids) > 1:
+            ambiguous.append({"line": line, "name": name, "student_ids": ids, "credits": row.get("学分", "")})
+        elif ids:
+            resolved[line] = ids[0]
+    if remaining:
+        raise ValueError("重名确认与表格行不符，请重新上传")
+    return resolved, ambiguous
+
+
 @admin_activities_bp.post("/api/admin/records/<record_id>/batch/<mode>")
 @require_admin
 def import_entry_xlsx(record_id, mode):
@@ -463,6 +514,12 @@ def import_entry_xlsx(record_id, mode):
         if not check_activity_edit_permission(g.current_identity, record.activity_id):
             db.session.rollback()
             return _error("无权限", 403)
+        resolved = {}
+        if mode == "add":
+            resolved, ambiguous = _resolve_credit_names(rows, json.loads(request.form.get("name_selections", "{}")))
+            if ambiguous:
+                db.session.rollback()
+                return jsonify(success=False, ambiguous_names=ambiguous, message="请确认重名学生的学号")
         entries_by_student = defaultdict(list)
         for entry in record.entries:
             entries_by_student[entry.student_id].append(entry)
@@ -501,25 +558,25 @@ def import_entry_xlsx(record_id, mode):
                     invalid("请填写学号")
                 if mode == "checkin" and (identifier not in missing or missing[identifier]["student_name"] != row.get("姓名")):
                     invalid("学生已录入或不在当前记录的已签到名单中，请重新下载")
-                ids = [identifier] if identifier.isdigit() else [s.student_id for s in Student.query.filter_by(name=identifier)]
-                if not ids:
+                if identifier.isdigit() and (not identifier.isascii() or len(identifier) > 32):
+                    invalid("请填写不超过 32 位的半角数字学号")
+                sid = identifier if mode == "checkin" or identifier.isdigit() else resolved.get(line)
+                if not sid:
                     ignored += 1
                     continue
-                targets = []
-                for sid in ids:
-                    if sid in seen:
-                        invalid("同一学生在本批次出现多次")
-                    seen.add(sid)
-                    matches = entries_by_student[sid]
-                    if len(matches) > 1:
-                        invalid("该学生有多个条目，请用批量修改模板指定条目")
-                    if matches:
-                        targets.append(matches[0])
-                    else:
-                        entry = Entry(student_id=sid, credits=0, position=len(record.entries))
-                        record.entries.append(entry)
-                        targets.append(entry)
-                        added += 1
+                if sid in seen:
+                    invalid("同一学生在本批次出现多次")
+                seen.add(sid)
+                matches = entries_by_student[sid]
+                if len(matches) > 1:
+                    invalid("该学生有多个条目，请用批量修改模板指定条目")
+                if matches:
+                    targets = [matches[0]]
+                else:
+                    entry = Entry(student_id=sid, credits=0, position=len(record.entries))
+                    record.entries.append(entry)
+                    targets = [entry]
+                    added += 1
                 credit_text = row.get("学分")
                 if credit_text is None:
                     invalid("请填写学分")

@@ -29,7 +29,7 @@ from backend.services.questionnaires import (
     validate_answers,
 )
 from backend.services.students import registration_profile_complete
-from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write, settle_for_read
+from backend.services.session_allocation import changed, checkin_enabled, ranked_sessions, prepare_write
 from backend.services import checkin as attendance
 from backend.services.ranking import (
     active_rank_map,
@@ -59,12 +59,11 @@ def _activity_name(activity_id: str) -> str:
 def available_questionnaires():
     now = questionnaire_now()
     student_id = g.current_identity.get("sub")
-    templates = ActivityQuestionnaire.query.filter_by(status="active").all()
+    templates = ActivityQuestionnaire.query.all()
     result = []
     for template in templates:
         if registration_state(template, now) != "open":
             continue
-        settle_for_read(template)
         active = QuestionnaireResponse.query.filter_by(questionnaire_id=template.questionnaire_id, status="active")
         mine = active.filter_by(student_id=student_id).first()
         ranks = active_rank_map(template.questionnaire_id) if mine else None
@@ -117,7 +116,6 @@ def my_registrations():
         template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
         if template is None:
             continue
-        settle_for_read(template)
         payload = response_payload(response, template)
         payload.update(
             {
@@ -156,7 +154,9 @@ def submit_questionnaire():
         return _error("学生不存在，请联系管理员")
 
     data = request.get_json(silent=True) or {}
-    questionnaire_id = data.get("questionnaire_id", "").strip()
+    if not isinstance(data, dict) or not isinstance(data.get("questionnaire_id"), str):
+        return _error("请提供问卷编号", 400)
+    questionnaire_id = data["questionnaire_id"].strip()
     custom_answers = data.get("custom_answers", {})
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None:
@@ -229,7 +229,9 @@ def submit_questionnaire():
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
-        return _error("您已报名此问卷")
+        if QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id, student_id=student_id, status="active").first():
+            return _error("您已报名此问卷")
+        raise
     return result
 
 
@@ -247,7 +249,8 @@ def update_questionnaire_response(response_id: str):
         return _error("请先补全注册问卷的手机号和微信号", profile_required=True)
 
     data = request.get_json(silent=True) or {}
-    custom_answers = data.get("custom_answers", {})
+    if not isinstance(data, dict):
+        return _error("报名数据格式不正确", 400)
     template = db.session.get(ActivityQuestionnaire, response.questionnaire_id)
     if template is None:
         return _error("问卷不存在")
@@ -261,16 +264,20 @@ def update_questionnaire_response(response_id: str):
     intended_category, preferences, category_error = category_order(template, data, session_choices)
     if category_error:
         return _error(category_error)
-    answer_error = validate_answers(template.custom_questions or [], custom_answers)
-    if answer_error:
-        return _error(answer_error)
     db.session.refresh(response)
+    custom_answers = data.get("custom_answers", response.custom_answers)
+    answers_changed = custom_answers != response.custom_answers
+    if answers_changed:
+        answer_error = validate_answers(template.custom_questions or [], custom_answers)
+        if answer_error:
+            return _error(answer_error)
     if response.status != "active":
         return _error("已取消的报名无法修改")
     if response.checked_in_at and session_choices != response.session_choices:
         return _error("已签到，请联系管理员取消签到后再修改场次")
-    response.template_snapshot = template_snapshot(template)
-    response.template_version = template.version
+    if answers_changed:
+        response.template_snapshot = template_snapshot(template)
+        response.template_version = template.version
     response.intended_category = intended_category
     response.custom_answers = custom_answers
     response.session_choices = session_choices

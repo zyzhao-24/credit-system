@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import QrScanner from "qr-scanner";
+import { openScanCamera } from "@/lib/scanCamera";
+import { scanPhoto } from "@/lib/scanPhoto";
 import QRCode from "react-qr-code";
 import { toast } from "sonner";
 import { errorMessage } from "@/api/client";
@@ -25,32 +27,26 @@ function Code({value, label, large = false}: {value:string; label:string; large?
   </div>;
 }
 
-async function improveCamera(video: HTMLVideoElement) {
-  const stream = video.srcObject;
-  if (!(stream instanceof MediaStream)) return;
-  const track = stream.getVideoTracks()[0];
-  if (!track?.applyConstraints) return;
-  type CameraCapabilities = MediaTrackCapabilities & {focusMode?: string[]};
-  let caps: Partial<CameraCapabilities> = {};
-  try { caps = track.getCapabilities?.() ?? {}; } catch { /* Some browsers only expose settings. */ }
-  const preferred: MediaTrackConstraints = {
-    width: {ideal:caps.width?.max || 3840},
-    height: {ideal:caps.height?.max || 2160},
-  };
-  if (caps.focusMode?.includes("continuous")) {
-    preferred.advanced = [{focusMode:"continuous"} as MediaTrackConstraintSet];
-  }
-  try { await track.applyConstraints(preferred); } catch {
-    // Keep the working stream if a device cannot renegotiate the requested mode.
-  }
-}
-
 function Scanner({onRead, autoCamera=false}: {onRead:(text:string, camera:boolean)=>Promise<void>; autoCamera?:boolean}) {
   const [camera,setCamera] = useState(autoCamera);
   const [frameSize,setFrameSize] = useState("");
+  const [device,setDevice] = useState("");
+  const [devices,setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [visible,setVisible] = useState(!document.hidden);
+  const [ready,setReady] = useState(false);
+  useEffect(() => {
+    const changed = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
   const [value,setValue] = useState("");
   const [busy,setBusy] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const liveCamera = useRef<AbortController | null>(null);
+  const photoJob = useRef<AbortController | null>(null);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  useEffect(() => () => photoJob.current?.abort(), []);
   const reading = useRef(false);
   const lastRejected = useRef({text:"", at:0});
   const handler = useRef(onRead);
@@ -68,27 +64,103 @@ function Scanner({onRead, autoCamera=false}: {onRead:(text:string, camera:boolea
     }
     finally { reading.current=false; setBusy(false); }
   }
+  async function readPhoto(file?: File) {
+    if (!file || photoJob.current) return;
+    const job = new AbortController();
+    photoJob.current = job;
+    setProcessingPhoto(true);
+    try {
+      const text = await scanPhoto(file, job.signal);
+      if (!job.signal.aborted) await accept(text, false);
+    } catch (error) {
+      if (!job.signal.aborted) toast.error(errorMessage(error, "照片识别失败，请重新拍照"));
+    } finally {
+      photoJob.current = null;
+      if (!job.signal.aborted) setProcessingPhoto(false);
+    }
+  }
   useEffect(() => {
-    if (!camera || !video.current) return;
-    let live = true;
     const element = video.current;
-    const scanner = new QrScanner(element, result => {if(live) void accept(result.data,true);},
-      {returnDetailedScanResult:true, preferredCamera:"environment", calculateScanRegion:() => ({}), maxScansPerSecond:10});
-    scanner.start().then(() => {if (live) void improveCamera(element).catch(() => {});}).catch(() => {
-      if (live) { toast.error("无法打开摄像头，请检查权限或使用扫码枪"); setCamera(false); }
+    if (!camera || !visible || !element) return;
+    const abort = new AbortController();
+    liveCamera.current = abort;
+    let engine: Awaited<ReturnType<typeof QrScanner.createQrEngine>> | undefined;
+    let timer: number | undefined;
+    const canvas = document.createElement("canvas");
+
+    async function start(element: HTMLVideoElement) {
+      const info = await openScanCamera(element, device, abort.signal);
+      if (abort.signal.aborted) return;
+      setFrameSize(`${info.width} × ${info.height}`);
+      setReady(true);
+      void navigator.mediaDevices.enumerateDevices?.().then(all => {
+        if (!abort.signal.aborted) setDevices(all.filter(d => d.kind === "videoinput"));
+      }).catch(() => {});
+      engine = await QrScanner.createQrEngine();
+      if (abort.signal.aborted) {
+        if (engine instanceof Worker) engine.terminate();
+        return;
+      }
+      async function scan() {
+        if (abort.signal.aborted) return;
+        if (element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+          try {
+            const result = await QrScanner.scanImage(element, {qrEngine:engine,canvas,returnDetailedScanResult:true});
+            if (!abort.signal.aborted) await accept(result.data,true);
+          } catch (error) {
+            if (!abort.signal.aborted && error !== QrScanner.NO_QR_CODE_FOUND) {
+              toast.error("摄像头解码暂时失败，请重试", {id:"attendance-scan-error"});
+            }
+          }
+        }
+        if (!abort.signal.aborted) timer = window.setTimeout(scan,100);
+      }
+      void scan();
+    }
+    void start(element).catch(() => {
+      if (!abort.signal.aborted) {
+        toast.error("无法打开摄像头，请检查摄像头权限或切换镜头");
+        setCamera(false);
+      }
     });
-    return () => { live=false; scanner.destroy(); };
-  },[camera]);
+    return () => {
+      abort.abort();
+      liveCamera.current = null;
+      window.clearTimeout(timer);
+      if (engine instanceof Worker) engine.terminate();
+      setReady(false);
+    };
+  },[camera,device,visible]);
   return <div className="space-y-3">
     {camera && <>
       <video ref={video} muted playsInline className="max-h-[65dvh] w-full rounded bg-black object-contain"
         onResize={e => {const v=e.currentTarget; setFrameSize(v.videoWidth && v.videoHeight ? `${v.videoWidth} × ${v.videoHeight}` : "");}}/>
-      {frameSize && <p className="text-xs text-slate-600">摄像头实际分辨率：{frameSize}</p>}
+      <p className="text-xs text-slate-600" role="status">{ready ? `摄像头实际分辨率：${frameSize}` : "正在协商摄像头最高可用分辨率…"}</p>
     </>}
-    <Button disabled={busy} onClick={() => setCamera(!camera)}>{camera ? "停止摄像头" : "打开摄像头扫码"}</Button>
-    <form className="flex gap-2" onSubmit={e => {e.preventDefault(); void accept(value,false);}}>
+    {devices.length > 1 && <label className="block text-sm">扫码镜头
+      <select className="ml-2 max-w-full rounded border px-2 py-1" value={device} onChange={e => setDevice(e.target.value)}>
+        <option value="">自动（优先后置）</option>
+        {devices.map((d,i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `摄像头 ${i+1}`}</option>)}
+      </select>
+    </label>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" disabled={busy || processingPhoto} onClick={() => {
+        liveCamera.current?.abort();
+        setCamera(false);
+        photoInput.current?.click();
+      }}>系统相机拍照识码</Button>
+      <input hidden ref={photoInput} type="file" accept="image/*" capture="environment" onChange={e => {
+        const file = e.currentTarget.files?.[0];
+        e.currentTarget.value = "";
+        void readPhoto(file);
+      }}/>
+      <Button type="button" variant="secondary" disabled={busy || processingPhoto}
+        onClick={() => setCamera(!camera)}>{camera ? "停止摄像头" : "打开摄像头扫码"}</Button>
+    </div>
+    {processingPhoto && <p role="status" className="text-sm text-slate-600">正在识别照片中的二维码…</p>}
+    <form className="flex gap-2" onSubmit={e => {e.preventDefault(); if (!processingPhoto) void accept(value,false);}}>
       <Input aria-label="扫码枪输入" placeholder="扫码枪输入或粘贴二维码内容" autoFocus={!autoCamera} value={value} onChange={e => setValue(e.target.value)}/>
-      <Button type="submit" variant="secondary" disabled={busy || !value.trim()}>读取</Button>
+      <Button type="submit" variant="secondary" disabled={busy || processingPhoto || !value.trim()}>读取</Button>
     </form>
   </div>;
 }
@@ -124,7 +196,7 @@ export function PublicDisplay({id,slot,title,onClose}:{id:string;slot:string;tit
     return () => {abort.abort();window.clearTimeout(timer);window.clearTimeout(expiry);};
   },[id,slot]);
   return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent title={title} className="w-[98vw] max-w-none text-center">
-    <p>请先登录学生账号，再扫本场公开码。</p>
+    <p>请先在浏览器登录学生账号，再用系统扫一扫扫描公开码，用同一浏览器打开。</p>
     {url ? <Code value={url} label="公开签到动态码" large/> : <p role="status" className="py-10 text-center">{notice}</p>}
     <p className="text-center text-sm text-slate-600">每秒换码 · 每码有效 5 秒</p>
   </DialogContent></Dialog>;

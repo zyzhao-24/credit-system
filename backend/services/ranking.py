@@ -35,11 +35,17 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
     ended = state in {"closed", "ended"}
     slots = {s["id"]: s for s in session_config(questionnaire)["slots"]}
     participating = response.status == "active" and not absent
-    missing_choices = participating and len(slots) > 1 and not response.session_choices
+    missing_choices = participating and not response.assigned_session and len(slots) > 1 and not response.session_choices
     is_selected = participating and bool(response.assigned_session)
     unplaced = participating and not is_selected and not missing_choices
     labels = {key: (s["name"] or "未命名场次") for key, s in slots.items()}
     assigned_slot = slots.get(response.assigned_session, {})
+    for slot in (response.template_snapshot or {}).get("sessions", []) or []:
+        if not isinstance(slot, dict) or not slot.get("id"):
+            continue
+        labels.setdefault(slot["id"], slot.get("name") or "未命名场次")
+        if not assigned_slot and slot["id"] == response.assigned_session:
+            assigned_slot = slot
     return {
         "assigned_session_id": response.assigned_session or "",
         "assigned_session_time": assigned_slot.get("time", ""),
@@ -47,7 +53,7 @@ def response_status(response: QuestionnaireResponse, questionnaire: ActivityQues
         "session_choice_names": [labels.get(i, i) for i in response.session_choices or []],
         "needs_session_choices": missing_choices,
         "allocation_pending": False,
-        "assigned_session": labels.get(response.assigned_session, ""),
+        "assigned_session": labels.get(response.assigned_session, "已移除的场次" if response.assigned_session else ""),
         "session_choices": response.session_choices or [],
         "allocation_failed": unplaced and ended,
         "rank": rank,
@@ -67,7 +73,7 @@ def student_capacity(template, response=None, status=None):
     if response is not None and status and (status["is_waitlist"] or status["allocation_failed"]):
         # A later registrant may have taken a different slot and filled the
         # total limit. Do not report that as the cause at an earlier turn.
-        used = counts if template.sessions_locked else occupied_seats(template, before=response)
+        used = counts if status["is_ended"] else occupied_seats(template, before=response)
         if template.max_participants > 0 and sum(used.values()) >= template.max_participants:
             reasons.append("total_full")
         choices = response.session_choices or ([sessions[0]["id"]] if len(sessions) == 1 else [])

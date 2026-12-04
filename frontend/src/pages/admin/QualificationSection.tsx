@@ -278,7 +278,7 @@ function StudentCreditView({ studentId }: { studentId: string }) {
                 <TableCell>{activity.record_name}</TableCell>
                 <TableCell>{activity.credits}</TableCell>
                 <TableCell>{activity.categories.join(", ")}</TableCell>
-                <TableCell>{activity.assigned_category || "-"}</TableCell>
+                <TableCell>{activity.assigned_category || (activity.categories.length ? "-" : "类别失效，未计入")}</TableCell>
               </TableRow>
             ))}
           </TableBody>

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
+from backend.services.questionnaires import questionnaire_now
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
@@ -220,7 +220,7 @@ def batch_students():
             for field in ("phone", "wechat", "suggestion"):
                 if field in fields:
                     setattr(student, field, fields[field])
-                    student.info_updated_at = datetime.now()
+                    student.info_updated_at = questionnaire_now()
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -231,10 +231,12 @@ def batch_students():
 
     return jsonify(
         {
-            "success": True,
+            "success": bool(added or updated),
             "added": added,
             "updated": updated,
             "errors": errors,
+            "outcome": "partial" if errors and (added or updated) else "rejected" if errors else "complete",
+            "message": f"新增 {added}，更新 {updated}，跳过 {len(errors)} 行" + ("；请只修正并重传错误行" if errors else ""),
             "generated_passwords": generated_passwords,
         }
     )
@@ -277,7 +279,7 @@ def update_student_info():
     student.phone = phone
     student.wechat = wechat
     student.suggestion = suggestion
-    student.info_updated_at = datetime.now()
+    student.info_updated_at = questionnaire_now()
     db.session.commit()
     return jsonify({"success": True, "message": "更新成功"})
 
@@ -296,7 +298,7 @@ def export_student_infos():
         )
         for student in Student.query.order_by(Student.student_id.asc()).all()
     )
-    filename = f"学生报名信息_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    filename = f"学生报名信息_{questionnaire_now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return xlsx_file_response(
         filename, "学生报名信息", ["学号", "姓名", "手机号", "微信号", "建议", "更新时间"], rows
     )

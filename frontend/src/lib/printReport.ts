@@ -44,7 +44,7 @@ function buildPrintHtml(data: CreditReport, variant: PrintVariant): string {
         <td>${escapeHtml(activity.record_name)}</td>
         <td>${activity.credits}</td>
         <td>${escapeHtml((activity.categories ?? []).join(", "))}</td>
-        <td>${escapeHtml(activity.assigned_category || "-")}</td>
+        <td>${escapeHtml(activity.assigned_category || (activity.categories.length ? "-" : "类别失效，未计入"))}</td>
       </tr>`,
     )
     .join("");
