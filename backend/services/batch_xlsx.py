@@ -5,14 +5,12 @@ from io import BytesIO
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
-from openpyxl.utils import get_column_letter
+from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from flask import request, send_file
+from flask import request
 
-from backend.services.exporters import excel_value
+from backend.services.exporters import excel_value, xlsx_file_response
 
 STUDENT_HEADER = ("学号", "姓名", "密码", "手机号", "微信号", "建议")
 ENTRY_HEADERS = {
@@ -23,36 +21,9 @@ ENTRY_HEADERS = {
 MAX_UPLOAD = 5 * 1024 * 1024
 
 
-def template_file(name, headers, rows=()):
-    book = Workbook()
-    sheet = book.active
-    sheet.title = "录入数据"
-    sheet.freeze_panes = "A2"
-    sheet.append([excel_value(label) for label in headers])
-    for idx, label in enumerate(headers, 1):
-        dim = sheet.column_dimensions[get_column_letter(idx)]
-        dim.width = min(60, max(16, len(label) * 1.7 + 4))
-        dim.number_format = ("yyyy-mm-dd hh:mm" if label == "报名时间" else
-                             "General" if label in {"学分", "原学分", "新学分"} else "@")
-        cell = sheet.cell(1, idx)
-        cell.data_type = "s"
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="315879")
-    for row_number, row in enumerate(rows, 2):
-        for column, value in enumerate(row, 1):
-            if value is None:
-                continue
-            cell = sheet.cell(row_number, column, excel_value(value))
-            if isinstance(value, str):
-                cell.data_type = "s"
-            cell.number_format = sheet.column_dimensions[cell.column_letter].number_format
-    stream = BytesIO()
-    book.save(stream)
-    book.close()
-    stream.seek(0)
-    filename = " ".join(excel_value(name).splitlines()).replace("/", "_").replace(chr(92), "_") + ".xlsx"
-    return send_file(stream, as_attachment=True, download_name=filename,
-                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+def template_file(name, headers, rows=(), *, notes=None):
+    filename = name.replace("/", "_").replace(chr(92), "_") + ".xlsx"
+    return xlsx_file_response(filename, "录入数据", headers, rows, notes=notes, template=True)
 
 
 def _compare_header(expected, actual):

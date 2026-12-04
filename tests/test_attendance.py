@@ -157,8 +157,12 @@ def test_upgrade_accepts_unexpired_old_codes(app, database, seed_legacy_payload,
     assert not client.post(STUDENT, headers=student, json={"token":old_public}).json["success"]
 
 
-def test_spa_permits_bundled_camera_decoder(app):
-    policy = app.test_client().get("/login").headers["Content-Security-Policy"]
+def test_spa_permits_bundled_camera_decoder(app, tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    monkeypatch.setattr("backend.FRONTEND_DIST", tmp_path)
+    with app.test_client().get("/login") as response:
+        assert response.status_code == 200 and response.mimetype == "text/html"
+        policy = response.headers["Content-Security-Policy"]
     directives = [part.strip().split() for part in policy.split(";")]
     assert ["worker-src", "'self'", "blob:"] in directives
     assert ["script-src", "'self'"] in directives

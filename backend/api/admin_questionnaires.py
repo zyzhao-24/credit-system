@@ -19,7 +19,9 @@ from backend.models import (
 )
 from backend.services import checkin as attendance
 from backend.services.batch_xlsx import read_rows, template_file
-from backend.services.registration_xlsx import registration_columns, registration_row
+from backend.services.registration_xlsx import (
+    answer_cell, question_header, registration_columns, registration_notes, registration_row, session_values,
+)
 from backend.services.exporters import xlsx_file_response
 from backend.services.permissions import check_activity_edit_permission
 from backend.services.questionnaires import (
@@ -458,21 +460,14 @@ def export_responses(questionnaire_id: str):
             qid = question.get("question_id")
             if qid and qid not in seen:
                 seen.add(qid)
-                question_columns.append((qid, question.get("question_text", "")))
+                question_columns.append((qid, question_header(question)))
 
     _collect(template.custom_questions or [])
     for response in responses:
         snapshot = response.template_snapshot or {}
         _collect(snapshot.get("custom_questions", []))
 
-    def _answer_text(response: QuestionnaireResponse, question_id: str) -> str:
-        answer = (response.custom_answers or {}).get(question_id, {}).get("answer")
-        if answer is None:
-            return ""
-        if isinstance(answer, list):
-            return "、".join(str(item) for item in answer)
-        return str(answer)
-
+    slot_values = session_values(session_config(template)["slots"])
     rows = []
     ranks = active_rank_map(questionnaire_id)
     for response in responses:
@@ -503,18 +498,18 @@ def export_responses(questionnaire_id: str):
                 response.student_name,
                 response.phone,
                 response.wechat,
-                " > ".join(payload["category_preferences"]) or response.intended_category,
-                payload["submit_time"],
+                answer_cell(payload["category_preferences"]),
+                response.submit_time.replace(microsecond=0),
                 status_text,
                 response.template_version or "",
                 checkin_text,
                 payload["checked_in_at"],
                 payload["assigned_session"] or ("未命名场次" if payload["is_selected"] and session_config(template) else ""),
-                " > ".join(payload["session_choice_names"]),
+                answer_cell([slot_values.get(sid, sid) for sid in response.session_choices or []]),
                 payload["assigned_session_id"], payload["assigned_session_time"], payload["assigned_record_id"],
                 attendance.METHOD_NAMES.get(payload["checkin_method"], "历史签到" if response.checked_in_at else ""),
                 payload["checkin_operator"],
-                *(_answer_text(response, qid) for qid, _ in question_columns),
+                *(answer_cell((response.custom_answers or {}).get(qid, {}).get("answer")) for qid, _ in question_columns),
             )
         )
     rows.sort(key=lambda row: (row[7] == "已取消", row[6]))
@@ -524,7 +519,7 @@ def export_responses(questionnaire_id: str):
     return xlsx_file_response(
         f"{safe_title}_填写记录.xlsx",
         safe_title[:31] or "填写记录",
-        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态", "问卷版本", "签到", "签到时间", "分配场次", "场次志愿", "场次 ID", "场次时间", "绑定记录 ID", "签到方式", "签到操作人"]
+        ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "报名时间", "状态", "问卷版本", "签到", "签到时间", "分配场次", "场次志愿", "场次 ID", "场次时间", "绑定记录 ID", "签到方式", "签到操作人"]
         + [text for _, text in question_columns],
         rows,
     )
@@ -536,7 +531,8 @@ def registration_template(questionnaire_id):
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None or _forbidden(template):
         return _error("无权限操作该问卷", 403)
-    return template_file("报名补录模板", [label for label, _, _ in registration_columns(template)])
+    columns = registration_columns(template)
+    return template_file("报名补录模板", [label for label, _, _ in columns], notes=registration_notes(columns))
 
 
 @admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/registrations/batch")

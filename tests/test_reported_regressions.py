@@ -66,7 +66,7 @@ def test_record_binding_and_absence_types(app, database, seed_legacy_payload, mi
     assert row.category_preferences == cats and row.template_snapshot["record_categories"] == cats
     export = client.get(f"/api/admin/questionnaire/responses/{qid}/export", headers=headers)
     book = load_workbook(BytesIO(export.data))
-    assert list(book.active.values)[1][5] == " > ".join(cats)
+    assert json.loads(list(book.active.values)[1][5]) == cats
     book.close()
     original = row.assigned_session
     url = f"/api/admin/questionnaire/response/{row.response_id}/absent"

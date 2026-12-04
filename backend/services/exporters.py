@@ -9,7 +9,9 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 import openpyxl
-from openpyxl.styles import Alignment, Font
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from flask import send_file
 
@@ -54,32 +56,49 @@ def xlsx_file_response(
     sheet_title: str,
     header: Sequence[Any],
     rows: Iterable[Sequence[Any]],
+    *,
+    notes: dict[str, str] | None = None,
+    template: bool = False,
 ):
     workbook = openpyxl.Workbook()
     worksheet = workbook.active
     worksheet.title = re.sub(r"[\\/*?:\[\]]", "_", excel_value(sheet_title))[:31] or "数据"
-    # None 写空串；数字保持数字类型（导出列可排序），字符串原样写入
-    worksheet.append(["" if value is None else excel_value(value) for value in header])
-    for cell in worksheet[1]:
-        cell.font = Font(bold=True)
-        cell.alignment = Alignment(horizontal="center")
-    for row in rows:
-        worksheet.append(["" if value is None else excel_value(value) for value in row])
-
-    # 公式注入中和：openpyxl 默认把以 = 开头的字符串写成公式单元格（quotePrefix
-    # 不足以阻止，实测仍写入 <f>）；把这类单元格强制改回字符串类型，
-    # Excel 中原样显示 "=..." 文本且不会执行（学生自填内容可能携带
-    # WEBSERVICE/DDE 等载荷）
-    for sheet_row in worksheet.iter_rows():
-        for cell in sheet_row:
-            if (
-                isinstance(cell.value, str)
-                and cell.value.startswith(FORMULA_PREFIXES)
-            ):
+    worksheet.freeze_panes = "A2"
+    worksheet.row_dimensions[1].height = 32
+    font = Font(bold=True, color="FFFFFF")
+    fill = PatternFill("solid", fgColor="315879")
+    alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    wrapped = Alignment(vertical="center", wrap_text=True)
+    for col, label in enumerate(header, 1):
+        cell = worksheet.cell(1, col, excel_value(label))
+        cell.data_type = "s"
+        cell.font, cell.fill, cell.alignment = font, fill, alignment
+        dim = worksheet.column_dimensions[cell.column_letter]
+        dim.width = min(60, max(16, len(str(label)) * 1.7 + 4))
+        if label in {"场次志愿", "意向学分类别", "建议", "备注"}:
+            dim.width = 36
+        if label == "报名时间":
+            dim.number_format = "yyyy-mm-dd hh:mm:ss"
+            dim.width = max(dim.width, 22)
+        elif label in {"学号", "学号或姓名", "手机号"} or (template and label not in {"学分", "原学分", "新学分"}):
+            dim.number_format = "@"
+        if notes and label in notes:
+            cell.comment = Comment(excel_value(notes[label]), "填写说明")
+    for line, row in enumerate(rows, 2):
+        for col, value in enumerate(row, 1):
+            if value is None:
+                continue
+            cell = worksheet.cell(line, col, excel_value(value))
+            if isinstance(value, str):
                 cell.data_type = "s"
+                cell.alignment = wrapped
+            if template or header[col - 1] in {"报名时间", "学号", "手机号"}:
+                cell.number_format = worksheet.column_dimensions[cell.column_letter].number_format
+    worksheet.auto_filter.ref = f"A1:{get_column_letter(len(header))}{worksheet.max_row}"
 
     output = io.BytesIO()
     workbook.save(output)
+    workbook.close()
     output.seek(0)
     return send_file(
         output,

@@ -97,12 +97,69 @@ def test_registration_question_columns_and_excel_datetime(app, database, seed_le
     database.session.commit()
     url = "/api/admin/questionnaire/survey/registrations/batch"
     head, = downloaded(client,url,headers)
-    assert client.post(url, headers=headers, data={"file":xlsx_file(head,[["1002",now.replace(microsecond=0),"B、A"]])}).json["success"]
+    assert client.post(url, headers=headers, data={"file":xlsx_file(head,[["1002",now.replace(microsecond=0),'["B","A"]']])}).json["success"]
     assert QuestionnaireResponse.query.filter_by(student_id="1002").one().custom_answers == {"q1":{"answer":["B","A"]}}
     q.custom_questions = [{**q.custom_questions[0],"question_id":"q2"}]
     database.session.commit()
-    result = client.post(url, headers=headers, data={"file":xlsx_file(head,[["1001","","A、B"]])}).json
+    result = client.post(url, headers=headers, data={"file":xlsx_file(head,[["1001","",'["A","B"]']])}).json
     assert not result["success"] and "表头不一致" in result["message"]
+
+
+def test_compact_answers_round_trip_and_workbook_styles(app, database, seed_legacy_payload, minimal_payload, login):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from backend.models import Record
+
+    seed_legacy_payload(minimal_payload)
+    client = app.test_client()
+    headers = {"Authorization": login("system", "adminpass", "admin")}
+    now = questionnaire_now()
+    # Punctuation and embedded quotes must survive both directions.
+    options = ['甲、乙', '选"丙"']
+    slots = [{"id": sid, "name": name, "capacity": 0, "record_id": "record-1", "time": ""}
+             for sid, name in [("A","上午"), ("B","下午"), ("C","下午")]]
+    questions = [{"question_id": kind, "question_text": "选项", "question_type": kind, "options": options}
+                 for kind in ("multiple_choice", "ranking", "single_choice")]
+    scalars = {"text":"001", "textarea":"第一行\n第二行", "number":"2.5", "yes_no":"是",
+               "rating":"4", "date":"2026-12-01", "datetime":"2026-12-01T09:30"}
+    questions.extend({"question_id": kind, "question_text": kind, "question_type": kind} for kind in scalars)
+    q = ActivityQuestionnaire(questionnaire_id="compact", activity_id="activity-1", title="表格测试", sessions=slots,
+                              custom_questions=questions, start_time=now-timedelta(days=1), end_time=now+timedelta(days=1))
+    database.session.add(q)
+    database.session.commit()
+    url = "/api/admin/questionnaire/compact/registrations/batch"
+    template = load_workbook(BytesIO(client.get(url + "/template", headers=headers).data)).active
+    head = [c.value for c in template[1]]
+    assert head[:4] == ["学号", "报名时间", "场次志愿", "意向学分类别"]
+    assert len(head) == len(set(head)) == 4 + len(questions)
+    assert "B：下午" in template["C1"].comment.text
+    cats = list(reversed(database.session.get(Record, "record-1").categories))
+    ordered = json.dumps(options[::-1], ensure_ascii=False)
+    values = ["1001", "", '["C","上午"]', json.dumps(cats, ensure_ascii=False), ordered, ordered, options[0], *scalars.values()]
+    def upload(rows):
+        return client.post(url, headers=headers, data={"file":xlsx_file(head, rows)})
+
+    for invalid in ("甲、乙", '["甲",3]', '{"rank":1}', '["C","C"]'):
+        bad = [*values]
+        bad[0], bad[2] = "1002", invalid
+        response = upload([values, bad])
+        assert not response.json["success"] and "第 3 行" in response.json["message"]
+        assert QuestionnaireResponse.query.filter_by(questionnaire_id="compact").count() == 0
+
+    assert upload([values]).json["success"]
+    report = load_workbook(BytesIO(client.get("/api/admin/questionnaire/responses/compact/export", headers=headers).data)).active
+    assert template.freeze_panes == report.freeze_panes == "A2" and template.auto_filter.ref and report.auto_filter.ref
+    assert template["A1"].fill.fgColor.rgb == report["A1"].fill.fgColor.rgb
+    assert template["A1"].font.bold and report["A1"].font.bold
+    report_header, result_row = report.values
+    output = dict(zip(report_header, result_row))
+    assert json.loads(output["场次志愿"]) == ["C","上午"] and json.loads(output["意向学分类别"]) == cats
+    # Copy by identical column headers from an export into a fresh import template.
+    assert upload([["1002", *[output[label] for label in head[1:]]]]).json["success"]
+    row = QuestionnaireResponse.query.filter_by(questionnaire_id="compact", student_id="1002").one()
+    assert row.session_choices == ["C","A"] and row.category_preferences == cats
+    expected = {**scalars, "multiple_choice": options[::-1], "ranking": options[::-1], "single_choice": options[0]}
+    assert row.custom_answers == {kind: {"answer": value} for kind, value in expected.items()}
 
 
 def test_checked_in_import_rechecks_eligibility(app, database, seed_legacy_payload, minimal_payload, login):

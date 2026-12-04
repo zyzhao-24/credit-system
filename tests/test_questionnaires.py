@@ -118,8 +118,8 @@ def test_questionnaire_waitlist_cancel_and_resubmit(app, database, seed_legacy_p
 
     sheet = load_workbook(BytesIO(exported.get_data())).active
     header = [cell.value for cell in sheet[1]]
-    assert header[:8] == ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "提交时间", "状态"]
-    assert "备注" in header  # 问卷题目答案各一列
+    assert header[:8] == ["排名", "学号", "姓名", "手机号", "微信号", "意向学分类别", "报名时间", "状态"]
+    assert any(h.startswith("题目：备注 [") for h in header)  # 问卷题目答案各一列
     statuses = [row[7] for row in sheet.iter_rows(min_row=2, values_only=True)]
     # 取消后重新提交会重新激活，导出时应为候补 + 成功
     assert "候补" in statuses and "成功" in statuses
@@ -237,9 +237,9 @@ def test_standalone_questionnaire_and_snapshot(app, database, seed_legacy_payloa
 
     sheet = load_workbook(BytesIO(exported.get_data())).active
     header = [cell.value for cell in sheet[1]]
-    assert "总体评分" in header and "新题目" in header
+    assert f"题目：总体评分 [{rating_id}]" in header and any(h.startswith("题目：新题目 [") for h in header)
     row = next(sheet.iter_rows(min_row=2, values_only=True))
-    assert row[header.index("总体评分")] == "5"
+    assert row[header.index(f"题目：总体评分 [{rating_id}]")] == "5"
 
 
 def test_activity_template_duplicate_still_blocked(app, database, seed_legacy_payload, minimal_payload, login):
@@ -418,7 +418,7 @@ def test_versioning_allow_other_and_format_validation(app, database, seed_legacy
     assert "问卷版本" in header
     row = next(sheet.iter_rows(min_row=2, values_only=True))
     assert str(row[header.index("问卷版本")]) == "1"
-    assert row[header.index("参与意向")] == "其他：想参加志愿活动"
+    assert row[next(i for i, h in enumerate(header) if h.startswith("题目：参与意向 ["))] == "其他：想参加志愿活动"
 
 
 def test_record_binding_and_category_resolution(app, database, seed_legacy_payload, minimal_payload, login):

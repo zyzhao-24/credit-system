@@ -1,0 +1,32 @@
+{
+  "counts": {
+    "students": 2, "admins": 2, "categories": 3, "departments": 2,
+    "activities": 1, "records": 1, "entries": 3,
+    "registration_questionnaires": 2, "activity_questionnaires": 0, "questionnaire_responses": 0
+  },
+  "direct_student_credits": {
+    "1001": {
+      "activities": [
+        {"activity_name": "测试活动", "record_name": "第一次记录", "credits": 2, "categories": ["思想品德", "学业发展"], "assigned_category": "思想品德"},
+        {"activity_name": "测试活动", "record_name": "第一次记录", "credits": 1, "categories": ["学业发展", "文体活动"], "assigned_category": "学业发展"}
+      ],
+      "category_status": {
+        "思想品德": {"credits": 2, "required": 2, "qualified": true},
+        "学业发展": {"credits": 1, "required": 1, "qualified": true},
+        "文体活动": {"credits": 0, "required": 1, "qualified": false}
+      },
+      "total_credits": 3, "total_required": 3, "total_qualified": true,
+      "all_categories_qualified": false, "final_qualified": false
+    },
+    "1002": {
+      "activities": [],
+      "category_status": {
+        "思想品德": {"credits": 0, "required": 2, "qualified": false},
+        "学业发展": {"credits": 0, "required": 1, "qualified": false},
+        "文体活动": {"credits": 0, "required": 1, "qualified": false}
+      },
+      "total_credits": 0, "total_required": 3, "total_qualified": false,
+      "all_categories_qualified": false, "final_qualified": false
+    }
+  }
+}

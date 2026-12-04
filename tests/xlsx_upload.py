@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from openpyxl import Workbook, load_workbook
 
@@ -31,8 +32,7 @@ def post_registrations(client, url, *, headers, rows):
     records = []
     for row in rows:
         values = {"学号":row["student_id"], "报名时间":row.get("submit_time","")}
-        for rank, slot in enumerate(row.get("session_choices", []), 1):
-            column = next(col for col in header if col.startswith("场次顺位：") and col.endswith(f"[{slot}]"))
-            values[column] = rank
+        if "session_choices" in row:
+            values["场次志愿"] = json.dumps(row["session_choices"], ensure_ascii=False)
         records.append([values.get(col, "") for col in header])
     return client.post(url, headers=headers, data={"file":xlsx_file(header, records)})

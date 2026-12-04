@@ -63,13 +63,17 @@ def test_student_without_entries(database, seed_legacy_payload, minimal_payload)
     assert set(result["category_status"]) == {"思想品德", "学业发展", "文体活动"}
 
 
-@pytest.mark.skipif(
-    not (ROOT / "var/golden/legacy_baseline.json").is_file() or not (ROOT / "data.json").is_file(),
-    reason="真实数据黄金基线不存在",
-)
-def test_real_data_matches_legacy_golden(database, seed_legacy_payload):
-    payload = json.loads((ROOT / "data.json").read_text(encoding="utf-8"))
-    golden = json.loads((ROOT / "var/golden/legacy_baseline.json").read_text(encoding="utf-8"))
+FIXTURES = ROOT / "tests/fixtures"
+BASELINES = [pytest.param(FIXTURES / "minimal_legacy.json", FIXTURES / "minimal_legacy_expected.json", id="synthetic")]
+private_baseline = ROOT / "var/golden/legacy_baseline.json"
+if private_baseline.is_file():
+    BASELINES.append(pytest.param(ROOT / "data.json", private_baseline, id="private"))
+
+
+@pytest.mark.parametrize("source,baseline", BASELINES)
+def test_legacy_credit_baseline(source, baseline, seed_legacy_payload):
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    golden = json.loads(baseline.read_text(encoding="utf-8"))
 
     counts = seed_legacy_payload(payload)
     assert counts == golden["counts"]
