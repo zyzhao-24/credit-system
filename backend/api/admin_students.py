@@ -15,7 +15,6 @@ from backend.services.batch_xlsx import STUDENT_HEADER, read_rows, template_file
 from backend.services.exporters import xlsx_file_response
 from backend.services.legacy_import import DATETIME_FORMAT
 from backend.services.otp_service import clear_totp, has_totp, revoke_trusted_devices
-from backend.services.ranking import format_datetime
 from backend.services.students import PHONE_PATTERN, create_student, delete_student_account
 from backend.utils.passwords import client_password_digest, hash_password_digest
 
@@ -294,7 +293,7 @@ def export_student_infos():
             student.phone,
             student.wechat,
             student.suggestion,
-            format_datetime(student.info_updated_at),
+            student.info_updated_at,
         )
         for student in Student.query.order_by(Student.student_id.asc()).all()
     )

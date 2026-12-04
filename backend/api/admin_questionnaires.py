@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +19,7 @@ from backend.models import (
 from backend.services import checkin as attendance
 from backend.services.batch_xlsx import read_rows, template_file
 from backend.services.registration_xlsx import (
-    answer_cell, question_header, registration_columns, registration_notes, registration_row, session_values,
+    answer_cell, configure_registration_sheet, export_answer, question_header, registration_columns, registration_row, session_values,
 )
 from backend.services.exporters import xlsx_file_response
 from backend.services.permissions import check_activity_edit_permission
@@ -38,13 +37,13 @@ from backend.services.questionnaires import (
     answer_definition,
     template_snapshot,
     validate_answers,
-    datetime_answer_format,
     questionnaire_now,
     next_window_change,
 )
 from backend.services.session_allocation import changed, checked_in_seats, occupied_seats, checkin_enabled, prepare_write, ranked_sessions, default_config, validate_config, session_counts, session_config
 from backend.services.ranking import active_rank_map, format_datetime, response_payload
 from backend.services.students import PHONE_PATTERN, registration_profile_complete
+from backend.services.xlsx_times import parse_xlsx_time, question_mode
 
 
 admin_questionnaires_bp = Blueprint("admin_questionnaires", __name__)
@@ -451,15 +450,15 @@ def export_responses(questionnaire_id: str):
 
     responses = QuestionnaireResponse.query.filter_by(questionnaire_id=questionnaire_id).all()
     question_columns: list[tuple[str, str]] = []  # (question_id, question_text)
-    seen: set[str] = set()
+    definitions = {}
 
     def _collect(questions: list[dict]) -> None:
         for question in questions:
             if question.get("question_type") == "description":
                 continue
             qid = question.get("question_id")
-            if qid and qid not in seen:
-                seen.add(qid)
+            if qid and qid not in definitions:
+                definitions[qid] = question
                 question_columns.append((qid, question_header(question)))
 
     _collect(template.custom_questions or [])
@@ -472,6 +471,7 @@ def export_responses(questionnaire_id: str):
     ranks = active_rank_map(questionnaire_id)
     for response in responses:
         payload = response_payload(response, template, ranks=ranks)
+        original = {q["question_id"]: q for q in (response.template_snapshot or {}).get("custom_questions", [])}
         if response.status == "cancelled":
             status_text = "已取消"
         elif payload["absent"]:
@@ -503,13 +503,14 @@ def export_responses(questionnaire_id: str):
                 status_text,
                 response.template_version or "",
                 checkin_text,
-                payload["checked_in_at"],
+                response.checked_in_at,
                 payload["assigned_session"] or ("未命名场次" if payload["is_selected"] and session_config(template) else ""),
                 answer_cell([slot_values.get(sid, sid) for sid in response.session_choices or []]),
                 payload["assigned_session_id"], payload["assigned_session_time"], payload["assigned_record_id"],
                 attendance.METHOD_NAMES.get(payload["checkin_method"], "历史签到" if response.checked_in_at else ""),
                 payload["checkin_operator"],
-                *(answer_cell((response.custom_answers or {}).get(qid, {}).get("answer")) for qid, _ in question_columns),
+                *(export_answer((response.custom_answers or {}).get(qid, {}).get("answer"),
+                                original.get(qid, definitions[qid])) for qid, _ in question_columns),
             )
         )
     rows.sort(key=lambda row: (row[7] == "已取消", row[6]))
@@ -531,8 +532,9 @@ def registration_template(questionnaire_id):
     template = db.session.get(ActivityQuestionnaire, questionnaire_id)
     if template is None or _forbidden(template):
         return _error("无权限操作该问卷", 403)
-    columns = registration_columns(template)
-    return template_file("报名补录模板", [label for label, _, _ in columns], notes=registration_notes(columns))
+    columns = registration_columns(template, show_slot_categories=True)
+    return template_file("报名补录模板", [label for label, _, _ in columns],
+                         configure_sheet=lambda sheet: configure_registration_sheet(sheet, columns))
 
 
 @admin_questionnaires_bp.post("/api/admin/questionnaire/<questionnaire_id>/registrations/batch")
@@ -544,9 +546,8 @@ def batch_registrations(questionnaire_id):
     columns = registration_columns(template)
     header = [label for label, _, _ in columns]
     try:
-        date_formats = {label: ("%Y-%m-%d" if field["question_type"] == "date" else datetime_answer_format(field))
-                        for label, kind, field in columns if kind == "question" and field["question_type"] in {"date", "datetime"}}
-        raw_rows = read_rows(header, limit=1000, date_formats=date_formats)
+        time_columns = {label: question_mode(field) for label, kind, field in columns if kind == "question" and question_mode(field)}
+        raw_rows = read_rows(header, limit=1000, time_columns={"报名时间": "timestamp", **time_columns})
         now = prepare_write(template)
         if _forbidden(template):
             db.session.rollback()
@@ -583,11 +584,11 @@ def batch_registrations(questionnaire_id):
         submitted = now
         if data.get("submit_time") and not ended:
             try:
-                submitted = datetime.fromisoformat(data["submit_time"])
-                if submitted.tzinfo is not None or submitted > now:
+                submitted = parse_xlsx_time(data["submit_time"], "timestamp")
+                if submitted > now:
                     return invalid("报名时间不能晚于当前北京时间")
-            except (ValueError, TypeError):
-                return invalid("时间格式不正确")
+            except (ValueError, OverflowError):
+                return invalid("报名时间无效，请填 ISO 时间（如 2026-12-01T09:30:00）或 Excel 日期时间")
         answers = data.get("custom_answers", {})
         if not isinstance(answers, dict) or any(key not in questions for key in answers):
             return invalid("答案未对应到当前问卷")
@@ -895,7 +896,7 @@ def export_all_questionnaires():
         if info["is_selected"] and session_config(template):
             remark += f" - 场次：{info['assigned_session'] or '未命名场次'}"
         rows.append(
-            (type_text, response.student_id, response.student_name, response.phone, response.wechat, remark, format_datetime(response.submit_time))
+            (type_text, response.student_id, response.student_name, response.phone, response.wechat, remark, response.submit_time)
         )
     rows.sort(key=lambda row: row[6], reverse=True)
     filename = f"questionnaires_{questionnaire_now().strftime('%Y%m%d_%H%M%S')}.xlsx"

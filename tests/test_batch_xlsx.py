@@ -162,6 +162,58 @@ def test_compact_answers_round_trip_and_workbook_styles(app, database, seed_lega
     assert row.custom_answers == {kind: {"answer": value} for kind, value in expected.items()}
 
 
+def test_registration_excel_validations_keep_literal_options_and_match_import(app, database, seed_legacy_payload, minimal_payload, login):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    seed_legacy_payload(minimal_payload)
+    headers = {"Authorization": login("system", "adminpass", "admin")}
+    client = app.test_client()
+    options = ['A,B', '含"引号"', '=SUM(1,2)', '长' * 260]
+    questions = [
+        {"question_type":"single_choice", "options":options, "required":True},
+        {"question_type":"single_choice", "options":["甲","乙"], "allow_other":True},
+        {"question_type":"number", "min_value":-1, "max_value":2.5},
+        {"question_type":"number", "min_value":0},
+        {"question_type":"rating", "max_rating":7},
+        {"question_type":"text", "max_length":8, "format":"regex", "pattern":"^[A-Z]+$"},
+        {"question_type":"datetime", "datetime_mode":"month", "datetime_style":"chinese"},
+        {"question_type":"yes_no"},
+    ]
+    for i, question in enumerate(questions):
+        question.update(question_id=f"q{i}", question_text=f"题目{i}")
+    now = questionnaire_now()
+    database.session.add(ActivityQuestionnaire(questionnaire_id="validation", title="校验", custom_questions=questions,
+                         start_time=now-timedelta(days=1), end_time=now+timedelta(days=1)))
+    database.session.commit()
+    url = "/api/admin/questionnaire/validation/registrations/batch"
+    book = load_workbook(BytesIO(client.get(url + "/template", headers=headers).data))
+    sheet, choices = book.worksheets
+    def rule(cell):
+        return next(v for v in sheet.data_validations.dataValidation if cell in v)
+    assert list(choices.values)[1][0] == 'A,B' and choices["A4"].data_type == "s"
+    assert choices["A5"].value == options[-1] and options[-1] in sheet["C1"].comment.text
+    single = rule("C9999")
+    assert single.type == "list" and single.showInputMessage and single.showErrorMessage and single.allowBlank
+    assert len(single.prompt.encode("utf-16-le")) <= 510
+    assert list(book.defined_names[single.formula1].destinations) == [("可选项", "$A$2:$A$5")]
+    assert rule("D2").errorStyle == "warning" and "其他：" in sheet["D1"].comment.text
+    assert (rule("E2").operator, rule("E2").formula1, rule("E2").formula2) == ("between","-1","2.5")
+    assert rule("F2").operator == "greaterThanOrEqual" and sheet.column_dimensions["F"].number_format == "General"
+    assert rule("G2").type == "whole" and rule("G2").formula2 == "7"
+    assert rule("H2").type == "textLength" and "^[A-Z]+$" in rule("H2").prompt
+    assert "2026-12" in rule("I2").prompt and rule("I2").type == "custom" and rule("J2").type == "list"
+    # Uploading a workbook filled outside Excel still enforces the questionnaire's rules.
+    labels = [c.value for c in sheet[1]]
+    for col, value in [(2,"未知"), (3,"其他： "), (4,3), (6,8), (7,"lower"), (8,"2026-13"), (9,"no")]:
+        row = ["1001"] + [None] * (len(labels) - 1)
+        row[col] = value
+        response = client.post(url, headers=headers, data={"file":xlsx_file(labels,[row])})
+        assert not response.json["success"] and "第 2 行" in response.json["message"]
+    assert client.post(url, headers=headers, data={"file":xlsx_file(labels,[["1001",None,None,"其他：补充"]])}).json["success"]
+    book.close()
+
+
 def test_checked_in_import_rechecks_eligibility(app, database, seed_legacy_payload, minimal_payload, login):
     seed_legacy_payload(minimal_payload)
     client = app.test_client()

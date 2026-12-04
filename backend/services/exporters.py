@@ -5,15 +5,16 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import openpyxl
-from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
 from flask import send_file
+from backend.services.xlsx_times import EXCEL_FORMATS
 
 
 FORMULA_PREFIXES = ("=", "+", "-", "@")
@@ -57,7 +58,7 @@ def xlsx_file_response(
     header: Sequence[Any],
     rows: Iterable[Sequence[Any]],
     *,
-    notes: dict[str, str] | None = None,
+    configure_sheet: Callable[[Worksheet], None] | None = None,
     template: bool = False,
 ):
     workbook = openpyxl.Workbook()
@@ -77,13 +78,11 @@ def xlsx_file_response(
         dim.width = min(60, max(16, len(str(label)) * 1.7 + 4))
         if label in {"场次志愿", "意向学分类别", "建议", "备注"}:
             dim.width = 36
-        if label == "报名时间":
-            dim.number_format = "yyyy-mm-dd hh:mm:ss"
+        if label in {"报名时间", "提交时间", "签到时间", "更新时间"}:
+            dim.number_format = EXCEL_FORMATS["timestamp"]
             dim.width = max(dim.width, 22)
         elif label in {"学号", "学号或姓名", "手机号"} or (template and label not in {"学分", "原学分", "新学分"}):
             dim.number_format = "@"
-        if notes and label in notes:
-            cell.comment = Comment(excel_value(notes[label]), "填写说明")
     for line, row in enumerate(rows, 2):
         for col, value in enumerate(row, 1):
             if value is None:
@@ -92,9 +91,11 @@ def xlsx_file_response(
             if isinstance(value, str):
                 cell.data_type = "s"
                 cell.alignment = wrapped
-            if template or header[col - 1] in {"报名时间", "学号", "手机号"}:
+            if template or header[col - 1] in {"报名时间", "提交时间", "签到时间", "更新时间", "学号", "手机号"}:
                 cell.number_format = worksheet.column_dimensions[cell.column_letter].number_format
     worksheet.auto_filter.ref = f"A1:{get_column_letter(len(header))}{worksheet.max_row}"
+    if configure_sheet:
+        configure_sheet(worksheet)
 
     output = io.BytesIO()
     workbook.save(output)

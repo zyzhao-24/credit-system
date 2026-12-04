@@ -11,6 +11,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from flask import request
 
 from backend.services.exporters import excel_value, xlsx_file_response
+from backend.services.xlsx_times import native_cell_text
 
 STUDENT_HEADER = ("学号", "姓名", "密码", "手机号", "微信号", "建议")
 ENTRY_HEADERS = {
@@ -21,9 +22,9 @@ ENTRY_HEADERS = {
 MAX_UPLOAD = 5 * 1024 * 1024
 
 
-def template_file(name, headers, rows=(), *, notes=None):
+def template_file(name, headers, rows=(), *, configure_sheet=None):
     filename = name.replace("/", "_").replace(chr(92), "_") + ".xlsx"
-    return xlsx_file_response(filename, "录入数据", headers, rows, notes=notes, template=True)
+    return xlsx_file_response(filename, "录入数据", headers, rows, configure_sheet=configure_sheet, template=True)
 
 
 def _compare_header(expected, actual):
@@ -37,7 +38,7 @@ def _compare_header(expected, actual):
             raise ValueError(f"表头不一致：第 {i + 1} 列应为「{expected[i]}」，请保留原列名、顺序和空格")
 
 
-def read_rows(headers, *, limit=10000, date_formats=None):
+def read_rows(headers, *, limit=10000, time_columns=None):
     if request.content_length and request.content_length > MAX_UPLOAD + 65536:
         raise ValueError("文件超过 5 MB，请拆分上传")
     upload = request.files.get("file")
@@ -71,9 +72,15 @@ def read_rows(headers, *, limit=10000, date_formats=None):
                         continue
                     if cell.data_type in {"e", "f"}:
                         raise ValueError(f"第 {line} 行「{label}」含公式或错误值，请粘贴为值")
-                    if isinstance(value, (datetime, date, time)):
-                        fmt = (date_formats or {}).get(label)
-                        value = value.strftime(fmt) if fmt else value.isoformat()
+                    if time_columns and label in time_columns:
+                        try:
+                            value = native_cell_text(value, time_columns[label], book.epoch, cell.number_format)
+                        except (OverflowError, ValueError):
+                            # The deadline rule can ignore a supplied timestamp. Let
+                            # the registration parser report invalid values when used.
+                            value = str(value)
+                    elif isinstance(value, (datetime, date, time)):
+                        value = value.isoformat()
                     elif label in {"学号", "学号或姓名"} and isinstance(value, (float, int)):
                         if len(str(int(value))) > 15:
                             raise ValueError(f"第 {line} 行学号过长，请用文本格式填写")
